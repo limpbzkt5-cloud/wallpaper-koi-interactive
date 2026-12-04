@@ -1,11 +1,18 @@
 import * as THREE from "three";
 import { CANVAS_WIDTH, CANVAS_HEIGHT, FISH } from "./config";
-import { add, clamp, length, mul, normalize, sub, type Vec2, vec } from "./math";
+import { add, clamp, length, normalize, sub, wrapAngle, type Vec2, vec } from "./math";
 import type { WeatherPresetId } from "./weather";
 import type { RippleSystem } from "./ripple-system";
 import type { School } from "./school";
 import type { Koi } from "./koi";
-import { BoatWakeTrail } from "./boat-wake";
+import {
+  BOAT_KEEL_HALF_DEPTH,
+  BOAT_KEEL_HALF_LENGTH,
+  BOAT_WATERLINE_Y,
+  BoatWakeTrail,
+  type BoatWakeUpdateOptions,
+  computeWaterlineSternPos,
+} from "./boat-wake";
 
 export type BoatInteractionZone = "music" | "food" | "anchor" | null;
 export type BoatPositionPreset = "right" | "left" | "top-right" | "bottom-center";
@@ -162,6 +169,8 @@ export class PixelBoat {
   private readonly notes: MusicNoteParticle[] = [];
   private readonly pellets: FoodPelletParticle[] = [];
   private readonly activeKoiBuffer: Koi[] = [];
+  private lastNoteVertCursor = -1;
+  private lastPelletVertCursor = -1;
   private lastNoteSpawnTime = 0;
 
   // Audio & Animation states
@@ -196,6 +205,19 @@ export class PixelBoat {
   public facingLeft = true;
   private wakeTimer = 0;
   public readonly wakeTrail = new BoatWakeTrail();
+  private lastUpdateTime = -1;
+  private readonly lastFramePos: Vec2 = vec(0, 0);
+  private hasLastFramePos = false;
+  private wakeHeadingAngle = Math.PI * 0.5;
+  private hasWakeHeading = false;
+  private readonly boatVelocityScratch: Vec2 = vec(0, 0);
+  private readonly sternPosScratch: Vec2 = vec(0, 0);
+  private readonly bowPosScratch: Vec2 = vec(0, 0);
+  private readonly wakeOptionsScratch: BoatWakeUpdateOptions = {
+    time: 0,
+    isDragging: false,
+    isAnchored: false,
+  };
 
   // Mini Anchor state machine
   public anchorState: "stowed" | "dropping" | "anchored" | "hauling" = "stowed";
@@ -462,7 +484,11 @@ export class PixelBoat {
       this.haulAnchorInstant();
     }
     this.state = "dragging";
-    this.options.position = { ...pointerPos };
+    this.options.position.x = pointerPos.x;
+    this.options.position.y = pointerPos.y;
+    this.lastFramePos.x = pointerPos.x;
+    this.lastFramePos.y = pointerPos.y;
+    this.hasLastFramePos = true;
   }
 
   public updateDrag(pointerPos: Vec2, onWake?: (pos: Vec2) => void): void {
@@ -471,7 +497,8 @@ export class PixelBoat {
     if (Math.abs(dx) > 0.4) {
       this.facingLeft = dx < 0;
     }
-    this.options.position = { ...pointerPos };
+    this.options.position.x = pointerPos.x;
+    this.options.position.y = pointerPos.y;
     this.wakeTimer += 0.016;
     if (this.wakeTimer >= 0.28) {
       this.wakeTimer = 0;
@@ -664,7 +691,11 @@ export class PixelBoat {
       return;
     }
 
-    const dt = 0.016;
+    const dt =
+      this.lastUpdateTime >= 0 && time > this.lastUpdateTime
+        ? clamp(time - this.lastUpdateTime, 0.001, 0.05)
+        : 0.016;
+    this.lastUpdateTime = time;
 
     // Extract active koi list for proximity feeding interaction only when pellets exist
     this.activeKoiBuffer.length = 0;
@@ -744,15 +775,19 @@ export class PixelBoat {
     }
 
     // 2. Navigation State Machine: Orbiting vs Returning vs Dragging vs Anchored
-    const prevPosition = vec(this.options.position.x, this.options.position.y);
+    if (!this.hasLastFramePos) {
+      this.lastFramePos.x = this.options.position.x;
+      this.lastFramePos.y = this.options.position.y;
+      this.hasLastFramePos = true;
+    }
+    const prevX = this.lastFramePos.x;
+    const prevY = this.lastFramePos.y;
 
     if (this.state === "orbiting") {
       const currentOrbitSpeed = this.orbitSpeed * this.speedMultiplier * this.anchorSpeedFactor;
       this.orbitAngle = (this.orbitAngle + currentOrbitSpeed * dt) % (Math.PI * 2);
-      this.options.position = vec(
-        this.orbitCenter.x + this.orbitRadiusX * Math.cos(this.orbitAngle),
-        this.orbitCenter.y + this.orbitRadiusY * Math.sin(this.orbitAngle),
-      );
+      this.options.position.x = this.orbitCenter.x + this.orbitRadiusX * Math.cos(this.orbitAngle);
+      this.options.position.y = this.orbitCenter.y + this.orbitRadiusY * Math.sin(this.orbitAngle);
 
       // Tangential velocity vector: d/d theta [Rx cos theta, Ry sin theta] = [-Rx sin theta, Ry cos theta]
       const vxTan = -this.orbitRadiusX * Math.sin(this.orbitAngle) * this.speedMultiplier * this.anchorSpeedFactor;
@@ -765,9 +800,17 @@ export class PixelBoat {
         this.wakeTimer += dt * this.speedMultiplier * this.anchorSpeedFactor;
         if (this.wakeTimer >= 0.85) {
           this.wakeTimer = 0;
-          const sternOffsetX = (this.facingLeft ? 1 : -1) * BOAT_BASE_WIDTH * 0.32 * this.options.scale;
-          const sternPos = add(this.options.position, vec(sternOffsetX, 3));
-          onWake?.(sternPos);
+          const dirX = Math.cos(this.wakeHeadingAngle);
+          const dirY = Math.sin(this.wakeHeadingAngle);
+          computeWaterlineSternPos(
+            this.options.position.x,
+            this.options.position.y,
+            dirX,
+            dirY,
+            this.options.scale,
+            this.sternPosScratch,
+          );
+          onWake?.(this.sternPosScratch);
         }
       }
     } else if (this.state === "anchored") {
@@ -787,14 +830,16 @@ export class PixelBoat {
       const dist = length(delta);
 
       if (dist <= 4.0) {
-        this.options.position = rendezvousPoint;
+        this.options.position.x = rendezvousPoint.x;
+        this.options.position.y = rendezvousPoint.y;
         this.orbitAngle = targetTheta;
         this.state = "orbiting";
         onWake?.(this.options.position);
       } else {
         const dir = normalize(delta);
         const effectiveReturnSpeed = this.returnSpeed * Math.max(0.6, this.speedMultiplier);
-        this.options.position = add(this.options.position, mul(dir, effectiveReturnSpeed * dt));
+        this.options.position.x += dir.x * effectiveReturnSpeed * dt;
+        this.options.position.y += dir.y * effectiveReturnSpeed * dt;
         this.facingLeft = dir.x < 0;
 
         this.wakeTimer += dt;
@@ -805,36 +850,63 @@ export class PixelBoat {
       }
     }
 
-    // Calculate instantaneous planar velocity
-    const boatVelocity = vec(
-      (this.options.position.x - prevPosition.x) / dt,
-      (this.options.position.y - prevPosition.y) / dt,
-    );
+    // Calculate true planar velocity across frames (captures orbiting, returning, and dragging)
+    const isAnchoredNow = this.isAnchored();
+    const isDraggingNow = this.state === "dragging";
+    const vx = isAnchoredNow ? 0 : (this.options.position.x - prevX) / dt;
+    const vy = isAnchoredNow ? 0 : (this.options.position.y - prevY) / dt;
+    this.boatVelocityScratch.x = vx;
+    this.boatVelocityScratch.y = vy;
+    this.lastFramePos.x = this.options.position.x;
+    this.lastFramePos.y = this.options.position.y;
 
-    // Swap bowOffset and sternOffset so the wake trail and bow splash swap sides accurately:
-    // When moving left, bow (splash) is on the left (-X), stern (trail) is on the right (+X)
-    // When moving right, bow (splash) is on the right (+X), stern (trail) is on the left (-X)
-    const flipX = this.facingLeft ? 1 : -1;
-    const sternOffset = vec(
-      BOAT_BASE_WIDTH * 0.40 * this.options.scale * flipX,
-      9.6 * this.options.scale,
-    );
-    const bowOffset = vec(
-      -BOAT_BASE_WIDTH * 0.40 * this.options.scale * flipX,
-      9.6 * this.options.scale,
-    );
-    const bowPos = add(this.options.position, bowOffset);
-    const sternPos = add(this.options.position, sternOffset);
+    // Smooth velocity-aligned heading so waterline emitter glides around the hull
+    // through elliptical apices without snapping when sprite `facingLeft` flips.
+    const planarSpeed = Math.sqrt(vx * vx + vy * vy);
+    if (planarSpeed > 0.6) {
+      const targetHeading = Math.atan2(vy, vx);
+      if (!this.hasWakeHeading) {
+        this.wakeHeadingAngle = targetHeading;
+        this.hasWakeHeading = true;
+      } else {
+        const dirBlend = 1 - Math.exp(-5.5 * dt);
+        this.wakeHeadingAngle = wrapAngle(
+          this.wakeHeadingAngle + wrapAngle(targetHeading - this.wakeHeadingAngle) * dirBlend,
+        );
+      }
+    } else if (!this.hasWakeHeading) {
+      this.wakeHeadingAngle = this.facingLeft ? Math.PI : 0;
+    }
 
-    // Update V-shaped Kelvin Wake Ribbons, bow spray, and stern bubbles
+    const dirX = Math.cos(this.wakeHeadingAngle);
+    const dirY = Math.sin(this.wakeHeadingAngle);
+    const scale = this.options.scale;
+    computeWaterlineSternPos(
+      this.options.position.x,
+      this.options.position.y,
+      dirX,
+      dirY,
+      scale,
+      this.sternPosScratch,
+    );
+    this.bowPosScratch.x = this.options.position.x + BOAT_KEEL_HALF_LENGTH * scale * dirX;
+    this.bowPosScratch.y =
+      this.options.position.y + BOAT_WATERLINE_Y * scale + BOAT_KEEL_HALF_DEPTH * scale * dirY;
+
+    this.wakeOptionsScratch.time = time;
+    this.wakeOptionsScratch.isDragging = isDraggingNow;
+    this.wakeOptionsScratch.isAnchored = isAnchoredNow;
+
+    // Update hydrodynamic Kelvin wake ribbons and sparse micro-bubbles
     this.wakeTrail.update(
       dt,
       this.options.position,
-      bowPos,
-      sternPos,
-      boatVelocity,
-      this.options.scale,
+      this.bowPosScratch,
+      this.sternPosScratch,
+      this.boatVelocityScratch,
+      scale,
       weatherId,
+      this.wakeOptionsScratch,
     );
 
     // 3. Natural hydrodynamics: harmonic buoyancy bobbing & rocking pitch
@@ -1080,7 +1152,11 @@ export class PixelBoat {
   private commitParticleMeshes(shadowInfo: { x: number; y: number; opacity: number }): void {
     // 1. Commit Notes Quads
     let noteVertCursor = 0;
-    for (const note of this.notes) {
+    const nPos = this.notePositions;
+    const nUv = this.noteUvs;
+    const nCol = this.noteColors;
+    for (let idx = 0; idx < this.notes.length; idx++) {
+      const note = this.notes[idx];
       const uMin = note.type === 0 ? 0.0 : 0.5;
       const uMax = note.type === 0 ? 0.5 : 1.0;
       const halfSize = note.size * 0.5;
@@ -1089,110 +1165,121 @@ export class PixelBoat {
       const top = note.y - halfSize;
       const bottom = note.y + halfSize;
 
-      // Alpha fade curve: quick fade-in, smooth fade-out
       const lifeT = note.age / note.maxAge;
       const alpha = Math.sin(lifeT * Math.PI) * 0.95;
 
-      const v = [
-        left, top, 0.08,  uMin, 1.0, 1.0, 0.85, 0.25, alpha,
-        right, top, 0.08, uMax, 1.0, 1.0, 0.85, 0.25, alpha,
-        right, bottom, 0.08, uMax, 0.0, 1.0, 0.85, 0.25, alpha,
+      let p = noteVertCursor * 3;
+      let u = noteVertCursor * 2;
+      let c = noteVertCursor * 4;
 
-        left, top, 0.08,  uMin, 1.0, 1.0, 0.85, 0.25, alpha,
-        right, bottom, 0.08, uMax, 0.0, 1.0, 0.85, 0.25, alpha,
-        left, bottom, 0.08, uMin, 0.0, 1.0, 0.85, 0.25, alpha,
-      ];
+      nPos[p++] = left;  nPos[p++] = top;    nPos[p++] = 0.08;
+      nPos[p++] = right; nPos[p++] = top;    nPos[p++] = 0.08;
+      nPos[p++] = right; nPos[p++] = bottom; nPos[p++] = 0.08;
+      nPos[p++] = left;  nPos[p++] = top;    nPos[p++] = 0.08;
+      nPos[p++] = right; nPos[p++] = bottom; nPos[p++] = 0.08;
+      nPos[p++] = left;  nPos[p++] = bottom; nPos[p++] = 0.08;
+
+      nUv[u++] = uMin; nUv[u++] = 1.0;
+      nUv[u++] = uMax; nUv[u++] = 1.0;
+      nUv[u++] = uMax; nUv[u++] = 0.0;
+      nUv[u++] = uMin; nUv[u++] = 1.0;
+      nUv[u++] = uMax; nUv[u++] = 0.0;
+      nUv[u++] = uMin; nUv[u++] = 0.0;
 
       for (let i = 0; i < 6; i++) {
-        const offset = i * 9;
-        const pIdx = (noteVertCursor + i) * 3;
-        const uIdx = (noteVertCursor + i) * 2;
-        const cIdx = (noteVertCursor + i) * 4;
-
-        this.notePositions[pIdx] = v[offset];
-        this.notePositions[pIdx + 1] = v[offset + 1];
-        this.notePositions[pIdx + 2] = v[offset + 2];
-
-        this.noteUvs[uIdx] = v[offset + 3];
-        this.noteUvs[uIdx + 1] = v[offset + 4];
-
-        this.noteColors[cIdx] = v[offset + 5];
-        this.noteColors[cIdx + 1] = v[offset + 6];
-        this.noteColors[cIdx + 2] = v[offset + 7];
-        this.noteColors[cIdx + 3] = v[offset + 8];
+        nCol[c++] = 1.0; nCol[c++] = 0.85; nCol[c++] = 0.25; nCol[c++] = alpha;
       }
       noteVertCursor += 6;
     }
     this.noteGeometry.setDrawRange(0, noteVertCursor);
-    this.notePosAttr.needsUpdate = true;
-    this.noteUvAttr.needsUpdate = true;
-    this.noteColAttr.needsUpdate = true;
+    if (noteVertCursor > 0 || this.lastNoteVertCursor !== 0) {
+      this.lastNoteVertCursor = noteVertCursor;
+      if (noteVertCursor > 0) {
+        this.notePosAttr.clearUpdateRanges();
+        this.notePosAttr.addUpdateRange(0, noteVertCursor * 3);
+        this.notePosAttr.needsUpdate = true;
+        this.noteUvAttr.clearUpdateRanges();
+        this.noteUvAttr.addUpdateRange(0, noteVertCursor * 2);
+        this.noteUvAttr.needsUpdate = true;
+        this.noteColAttr.clearUpdateRanges();
+        this.noteColAttr.addUpdateRange(0, noteVertCursor * 4);
+        this.noteColAttr.needsUpdate = true;
+      }
+    }
 
     // 2. Commit Food Pellets Quads & Shadows
     let pelletVertCursor = 0;
     const pelletRadius = 0.9 * this.options.scale;
+    const pPos = this.pelletPositions;
+    const pCol = this.pelletColors;
+    const sPos = this.pelletShadowPositions;
+    const sCol = this.pelletShadowColors;
+    const shOffX = shadowInfo.x * 0.4;
+    const shOffY = shadowInfo.y * 0.4;
 
-    for (const pellet of this.pellets) {
+    for (let idx = 0; idx < this.pellets.length; idx++) {
+      const pellet = this.pellets[idx];
       const color = PELLET_PALETTE[pellet.colorIdx % PELLET_PALETTE.length];
       const px = pellet.x;
-      const py = pellet.y - pellet.z; // In-air elevation shifts visually up
+      const py = pellet.y - pellet.z;
       const r = pelletRadius * (pellet.state === "air" ? 1.25 : 1.0);
 
-      // Pellet Body (quad in surfaceObjectScene)
-      const corners = [
-        px - r, py - r, 0.06,
-        px + r, py - r, 0.06,
-        px + r, py + r, 0.06,
-
-        px - r, py - r, 0.06,
-        px + r, py + r, 0.06,
-        px - r, py + r, 0.06,
-      ];
-
-      // Pellet Shadow (quad on water surface)
-      const sx = pellet.x + shadowInfo.x * 0.4;
-      const sy = pellet.y + shadowInfo.y * 0.4;
+      const sx = pellet.x + shOffX;
+      const sy = pellet.y + shOffY;
       const sr = r * clamp(1.0 - pellet.z * 0.04, 0.5, 1.0);
-      const shadowCorners = [
-        sx - sr, sy - sr, 0.02,
-        sx + sr, sy - sr, 0.02,
-        sx + sr, sy + sr, 0.02,
 
-        sx - sr, sy - sr, 0.02,
-        sx + sr, sy + sr, 0.02,
-        sx - sr, sy + sr, 0.02,
-      ];
+      let p = pelletVertCursor * 3;
+      let s = p;
+      const pl = px - r; const pr = px + r; const pt = py - r; const pb = py + r;
+      const sl = sx - sr; const srX = sx + sr; const st = sy - sr; const sb = sy + sr;
+
+      pPos[p] = pl; pPos[p + 1] = pt; pPos[p + 2] = 0.06;
+      pPos[p + 3] = pr; pPos[p + 4] = pt; pPos[p + 5] = 0.06;
+      pPos[p + 6] = pr; pPos[p + 7] = pb; pPos[p + 8] = 0.06;
+      pPos[p + 9] = pl; pPos[p + 10] = pt; pPos[p + 11] = 0.06;
+      pPos[p + 12] = pr; pPos[p + 13] = pb; pPos[p + 14] = 0.06;
+      pPos[p + 15] = pl; pPos[p + 16] = pb; pPos[p + 17] = 0.06;
+
+      sPos[s] = sl; sPos[s + 1] = st; sPos[s + 2] = 0.02;
+      sPos[s + 3] = srX; sPos[s + 4] = st; sPos[s + 5] = 0.02;
+      sPos[s + 6] = srX; sPos[s + 7] = sb; sPos[s + 8] = 0.02;
+      sPos[s + 9] = sl; sPos[s + 10] = st; sPos[s + 11] = 0.02;
+      sPos[s + 12] = srX; sPos[s + 13] = sb; sPos[s + 14] = 0.02;
+      sPos[s + 15] = sl; sPos[s + 16] = sb; sPos[s + 17] = 0.02;
 
       for (let i = 0; i < 6; i++) {
-        const cOffset = i * 3;
-        const pIdx = (pelletVertCursor + i) * 3;
+        const ci = p + i * 3;
+        pCol[ci] = color.r;
+        pCol[ci + 1] = color.g;
+        pCol[ci + 2] = color.b;
 
-        this.pelletPositions[pIdx] = corners[cOffset];
-        this.pelletPositions[pIdx + 1] = corners[cOffset + 1];
-        this.pelletPositions[pIdx + 2] = corners[cOffset + 2];
-
-        this.pelletColors[pIdx] = color.r;
-        this.pelletColors[pIdx + 1] = color.g;
-        this.pelletColors[pIdx + 2] = color.b;
-
-        this.pelletShadowPositions[pIdx] = shadowCorners[cOffset];
-        this.pelletShadowPositions[pIdx + 1] = shadowCorners[cOffset + 1];
-        this.pelletShadowPositions[pIdx + 2] = shadowCorners[cOffset + 2];
-
-        this.pelletShadowColors[pIdx] = 0.05;
-        this.pelletShadowColors[pIdx + 1] = 0.08;
-        this.pelletShadowColors[pIdx + 2] = 0.10;
+        sCol[ci] = 0.05;
+        sCol[ci + 1] = 0.08;
+        sCol[ci + 2] = 0.10;
       }
       pelletVertCursor += 6;
     }
 
     this.pelletGeometry.setDrawRange(0, pelletVertCursor);
-    this.pelletPosAttr.needsUpdate = true;
-    this.pelletColAttr.needsUpdate = true;
-
     this.pelletShadowGeometry.setDrawRange(0, pelletVertCursor);
-    this.pelletShadowPosAttr.needsUpdate = true;
-    this.pelletShadowColAttr.needsUpdate = true;
+    if (pelletVertCursor > 0 || this.lastPelletVertCursor !== 0) {
+      this.lastPelletVertCursor = pelletVertCursor;
+      if (pelletVertCursor > 0) {
+        const floatCount = pelletVertCursor * 3;
+        this.pelletPosAttr.clearUpdateRanges();
+        this.pelletPosAttr.addUpdateRange(0, floatCount);
+        this.pelletPosAttr.needsUpdate = true;
+        this.pelletColAttr.clearUpdateRanges();
+        this.pelletColAttr.addUpdateRange(0, floatCount);
+        this.pelletColAttr.needsUpdate = true;
+        this.pelletShadowPosAttr.clearUpdateRanges();
+        this.pelletShadowPosAttr.addUpdateRange(0, floatCount);
+        this.pelletShadowPosAttr.needsUpdate = true;
+        this.pelletShadowColAttr.clearUpdateRanges();
+        this.pelletShadowColAttr.addUpdateRange(0, floatCount);
+        this.pelletShadowColAttr.needsUpdate = true;
+      }
+    }
   }
 
   /**
