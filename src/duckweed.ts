@@ -1,11 +1,13 @@
 import * as THREE from "three";
 import {
+  CANVAS,
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
   DUCKWEED,
   DUCKWEED_PATCHES,
   MAX_DUCKWEED_PATCHES,
   MAX_RIPPLE_TYPES,
   RIPPLES,
-  viewportPoint,
 } from "./config";
 import {
   buildDuckweedBuffers,
@@ -22,6 +24,9 @@ import {
 const MAX_DUCKWEED_RIPPLES = 32;
 // When more ripples are alive than fit in the uniform array, keep these first.
 const RIPPLE_PRIORITY: readonly RippleType[] = ["touch", "mouth", "rain"];
+const RIPPLE_PRIORITY_INDICES: readonly number[] = RIPPLE_PRIORITY.map((type) =>
+  RIPPLE_TYPE_ORDER.indexOf(type),
+);
 
 // The vertex transform below is mirrored by duckweedVertexWorld and
 // duckweedRippleDisplacement in duckweed-geometry.ts. Keep in sync.
@@ -53,15 +58,25 @@ const DECLARATIONS = /* glsl */ `
 function transformChunk(shadow: boolean): string {
   return /* glsl */ `
     vec4 dwPatch = uPatches[int(patchIndex + 0.5)];
-    vec2 dwWorld = dwPatch.xy + duckweedRotate(position.xy, dwPatch.z);
+    float dwCos = cos(dwPatch.z);
+    float dwSin = sin(dwPatch.z);
+    vec2 dwWorld = dwPatch.xy + vec2(
+      position.x * dwCos - position.y * dwSin,
+      position.x * dwSin + position.y * dwCos
+    );
     float dwClampedLift = 0.0;
     if (uRippleCount > 0) {
-      vec2 dwLeaf = dwPatch.xy + duckweedRotate(leafCenter, dwPatch.z);
+      vec2 dwLeaf = dwPatch.xy + vec2(
+        leafCenter.x * dwCos - leafCenter.y * dwSin,
+        leafCenter.x * dwSin + leafCenter.y * dwCos
+      );
       vec2 dwPush = vec2(0.0);
       float dwSpin = 0.0;
       float dwLift = 0.0;
-      float dwWidth = max(uBandWidth, 0.001);
-      float dwFalloffDistance = max(uFalloffDistance, 0.001);
+      float invDwWidth = 1.0 / max(uBandWidth, 0.001);
+      float invDwWidthSq = invDwWidth * invDwWidth;
+      float invFalloff = 1.0 / max(uFalloffDistance, 0.001);
+      float spinScale = uSpin * 1.5;
       for (int i = 0; i < DUCKWEED_MAX_RIPPLES; i++) {
         if (i >= uRippleCount) break;
         vec4 ripple = uRipples[i];
@@ -71,15 +86,16 @@ function transformChunk(shadow: boolean): string {
         vec2 dir = d > 0.001 ? delta / d : vec2(0.0);
         float front = physics.y + physics.z * ripple.z;
         float x = d - front;
-        float env = exp(-(x * x) / (dwWidth * dwWidth));
+        float env = exp(-(x * x) * invDwWidthSq);
         float remaining = clamp(1.0 - ripple.z / max(physics.x, 0.0001), 0.0, 1.0);
         float fade = remaining * remaining;
-        float falloff = 1.0 / (1.0 + d / dwFalloffDistance);
+        float falloff = 1.0 / (1.0 + d * invFalloff);
         float amp = uStrength * uRippleStrength[i] * fade * falloff;
-        float waveGlide = env * (0.85 + 0.35 * clamp(x / dwWidth, -1.0, 1.0));
-        dwPush += dir * amp * waveGlide * 3.8;
-        dwSpin += amp * env * (uSpin * 1.5);
-        dwLift += amp * env * 0.32;
+        float ampEnv = amp * env;
+        float waveGlide = 0.85 + 0.35 * clamp(x * invDwWidth, -1.0, 1.0);
+        dwPush += dir * (ampEnv * waveGlide * 3.8);
+        dwSpin += ampEnv * spinScale;
+        dwLift += ampEnv * 0.32;
       }
       float dwPushLength = length(dwPush);
       float maxPush = uMaxPush * 1.8;
@@ -250,6 +266,8 @@ export class DuckweedPass {
     );
     this.shadowOffset.value.set(DUCKWEED.shadow.offset.x, DUCKWEED.shadow.offset.y);
 
+    const scaleX = CANVAS_WIDTH / CANVAS.width;
+    const scaleY = CANVAS_HEIGHT / CANVAS.height;
     for (let patchIndex = 0; patchIndex < visiblePatchCount; patchIndex += 1) {
       const patch = DUCKWEED_PATCHES[patchIndex];
       const driftX = Math.sin(time * 0.1 + patch.phase) * DUCKWEED.driftX;
@@ -257,10 +275,9 @@ export class DuckweedPass {
         Math.cos(time * 0.13 + patch.phase * 1.4) * DUCKWEED.driftY;
       const rotation =
         Math.sin(time * 0.075 + patch.phase) * DUCKWEED.rotationAmount;
-      const placement = viewportPoint(patch.x, patch.y);
       this.patchData[patchIndex].set(
-        placement.x + driftX,
-        placement.y + driftY,
+        patch.x * scaleX + driftX,
+        patch.y * scaleY + driftY,
         rotation,
         0,
       );
@@ -283,8 +300,8 @@ export class DuckweedPass {
     uniforms.uFalloffDistance.value = response.falloffDistance;
     uniforms.uMaxPush.value = response.maxPush;
     uniforms.uSpin.value = response.spin;
-    for (const [typeIndex, type] of RIPPLE_TYPE_ORDER.entries()) {
-      if (typeIndex >= MAX_RIPPLE_TYPES) break;
+    for (let typeIndex = 0; typeIndex < RIPPLE_TYPE_ORDER.length && typeIndex < MAX_RIPPLE_TYPES; typeIndex += 1) {
+      const type = RIPPLE_TYPE_ORDER[typeIndex];
       const profile = RIPPLES.types[type];
       this.typePhysics[typeIndex].set(
         profile.lifetime,
@@ -302,13 +319,15 @@ export class DuckweedPass {
 
     // Highest-priority types first, so overflow drops rain before touch.
     let count = 0;
-    for (const type of RIPPLE_PRIORITY) {
-      const typeIndex = RIPPLE_TYPE_ORDER.indexOf(type);
+    for (let pIdx = 0; pIdx < RIPPLE_PRIORITY.length; pIdx += 1) {
+      const type = RIPPLE_PRIORITY[pIdx];
+      const typeIndex = RIPPLE_PRIORITY_INDICES[pIdx];
       if (typeIndex < 0 || typeIndex >= MAX_RIPPLE_TYPES) continue;
       const weight = this.typeWeights[typeIndex];
       if (weight <= 0) continue;
-      for (const ripple of ripples) {
+      for (let i = 0; i < ripples.length; i += 1) {
         if (count >= MAX_DUCKWEED_RIPPLES) break;
+        const ripple = ripples[i];
         if (!ripple.alive || ripple.age < 0 || ripple.type !== type) continue;
         this.rippleData[count].set(
           ripple.center.x,

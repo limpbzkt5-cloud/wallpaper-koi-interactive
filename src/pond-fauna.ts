@@ -57,6 +57,10 @@ const DRAGONFLY_COLORS = [
   { name: "amber", body: "#f59e0b", dark: "#d97706", wing: "rgba(253, 230, 138, 0.75)" },
 ] as const;
 
+const DRAGONFLY_BODY_COLORS: readonly THREE.Color[] = DRAGONFLY_COLORS.map(
+  (c) => new THREE.Color(c.body),
+);
+
 function createOffscreenCanvas(width: number, height: number): {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
@@ -114,6 +118,7 @@ export class PondFaunaPass {
   private readonly dfPosAttr: THREE.BufferAttribute;
   private readonly dfColAttr: THREE.BufferAttribute;
   private readonly dfMesh: THREE.Mesh;
+  private lastDfVertCursor = -1;
 
   private readonly dfShadowPositions = new Float32Array(PondFaunaPass.MAX_DF_VERTS * 3);
   private readonly dfShadowColors = new Float32Array(PondFaunaPass.MAX_DF_VERTS * 4);
@@ -121,6 +126,7 @@ export class PondFaunaPass {
   private readonly dfShadowPosAttr: THREE.BufferAttribute;
   private readonly dfShadowColAttr: THREE.BufferAttribute;
   private readonly dfShadowMesh: THREE.Mesh;
+  private lastDfShadowVertCursor = -1;
 
   // Tongue rendering mesh (line segment from frog mouth to target)
   private readonly tonguePositions = new Float32Array(6 * 3);
@@ -948,104 +954,121 @@ export class PondFaunaPass {
   /**
    * Commit Dragonfly quads to dynamic GPU geometry.
    */
+  private writeColorQuad(
+    bufPos: Float32Array,
+    bufCol: Float32Array,
+    cursor: number,
+    x0: number, y0: number,
+    x1: number, y1: number,
+    x2: number, y2: number,
+    x3: number, y3: number,
+    r: number, g: number, b: number, a: number,
+    z: number,
+  ): number {
+    let p = cursor * 3;
+    let c = cursor * 4;
+    bufPos[p++] = x0; bufPos[p++] = y0; bufPos[p++] = z;
+    bufPos[p++] = x1; bufPos[p++] = y1; bufPos[p++] = z;
+    bufPos[p++] = x2; bufPos[p++] = y2; bufPos[p++] = z;
+    bufPos[p++] = x0; bufPos[p++] = y0; bufPos[p++] = z;
+    bufPos[p++] = x2; bufPos[p++] = y2; bufPos[p++] = z;
+    bufPos[p++] = x3; bufPos[p++] = y3; bufPos[p++] = z;
+
+    for (let i = 0; i < 6; i++) {
+      bufCol[c++] = r;
+      bufCol[c++] = g;
+      bufCol[c++] = b;
+      bufCol[c++] = a;
+    }
+    return cursor + 6;
+  }
+
   private commitDragonflyGeometry(_time: number): void {
     let vertCursor = 0;
     let shadowVertCursor = 0;
 
-    const writeQuad = (
-      bufPos: Float32Array,
-      bufCol: Float32Array,
-      cursor: number,
-      p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2,
-      r: number, g: number, b: number, a: number,
-      z = 0.08,
-    ): number => {
-      const pts = [p0, p1, p2, p0, p2, p3];
-      for (let i = 0; i < 6; i++) {
-        const vIdx = cursor + i;
-        bufPos[vIdx * 3] = pts[i].x;
-        bufPos[vIdx * 3 + 1] = pts[i].y;
-        bufPos[vIdx * 3 + 2] = z;
-
-        bufCol[vIdx * 4] = r;
-        bufCol[vIdx * 4 + 1] = g;
-        bufCol[vIdx * 4 + 2] = b;
-        bufCol[vIdx * 4 + 3] = a;
-      }
-      return cursor + 6;
-    };
-
-    for (const df of this.dragonflies) {
+    for (let i = 0; i < this.dragonflies.length; i++) {
       if (vertCursor + 12 > PondFaunaPass.MAX_DF_VERTS) break;
-
-      const pal = DRAGONFLY_COLORS[df.colorIdx];
-      const col = new THREE.Color(pal.body);
+      const df = this.dragonflies[i];
+      const col = DRAGONFLY_BODY_COLORS[df.colorIdx];
 
       const cosH = Math.cos(df.heading);
       const sinH = Math.sin(df.heading);
       const perpX = -sinH;
       const perpY = cosH;
 
-      // 1. Slender Abdomen & Thorax Body (length 11, half-width 1.2)
       const headX = df.x + cosH * 4.5;
       const headY = df.y + sinH * 4.5;
       const tailX = df.x - cosH * 7.5;
       const tailY = df.y - sinH * 7.5;
       const bw = 1.2;
+      const bwTail = bw * 0.6;
 
-      const b0 = vec(headX + perpX * bw, headY + perpY * bw);
-      const b1 = vec(headX - perpX * bw, headY - perpY * bw);
-      const b2 = vec(tailX - perpX * bw * 0.6, tailY - perpY * bw * 0.6);
-      const b3 = vec(tailX + perpX * bw * 0.6, tailY + perpY * bw * 0.6);
+      const b0x = headX + perpX * bw; const b0y = headY + perpY * bw;
+      const b1x = headX - perpX * bw; const b1y = headY - perpY * bw;
+      const b2x = tailX - perpX * bwTail; const b2y = tailY - perpY * bwTail;
+      const b3x = tailX + perpX * bwTail; const b3y = tailY + perpY * bwTail;
 
-      vertCursor = writeQuad(
+      vertCursor = this.writeColorQuad(
         this.dfPositions, this.dfColors, vertCursor,
-        b0, b1, b2, b3,
+        b0x, b0y, b1x, b1y, b2x, b2y, b3x, b3y,
         col.r, col.g, col.b, 0.95,
         0.12,
       );
 
-      // 2. Fluttering Dual Wings (High frequency sinusoidal flutter)
       const wingSpan = 7.5;
       const wingFlap = Math.sin(df.wingPhase) * 0.85;
       const wPitchX = cosH * wingFlap * 1.5;
       const wPitchY = sinH * wingFlap * 1.5;
 
-      const wLeft = vec(df.x + perpX * wingSpan + wPitchX, df.y + perpY * wingSpan + wPitchY);
-      const wRight = vec(df.x - perpX * wingSpan - wPitchX, df.y - perpY * wingSpan - wPitchY);
-      const wCenterFwd = vec(df.x + cosH * 2.0, df.y + sinH * 2.0);
-      const wCenterAft = vec(df.x - cosH * 2.0, df.y - sinH * 2.0);
-
-      vertCursor = writeQuad(
+      vertCursor = this.writeColorQuad(
         this.dfPositions, this.dfColors, vertCursor,
-        wCenterFwd, wRight, wCenterAft, wLeft,
+        df.x + cosH * 2.0, df.y + sinH * 2.0,
+        df.x - perpX * wingSpan - wPitchX, df.y - perpY * wingSpan - wPitchY,
+        df.x - cosH * 2.0, df.y - sinH * 2.0,
+        df.x + perpX * wingSpan + wPitchX, df.y + perpY * wingSpan + wPitchY,
         0.85, 0.95, 1.0, 0.65,
         0.14,
       );
 
-      // 3. Shadow Quad on Water Surface
       const shadowOffX = 2.4;
       const shadowOffY = 3.6;
-      const sb0 = vec(b0.x + shadowOffX, b0.y + shadowOffY);
-      const sb1 = vec(b1.x + shadowOffX, b1.y + shadowOffY);
-      const sb2 = vec(b2.x + shadowOffX, b2.y + shadowOffY);
-      const sb3 = vec(b3.x + shadowOffX, b3.y + shadowOffY);
-
-      shadowVertCursor = writeQuad(
+      shadowVertCursor = this.writeColorQuad(
         this.dfShadowPositions, this.dfShadowColors, shadowVertCursor,
-        sb0, sb1, sb2, sb3,
+        b0x + shadowOffX, b0y + shadowOffY,
+        b1x + shadowOffX, b1y + shadowOffY,
+        b2x + shadowOffX, b2y + shadowOffY,
+        b3x + shadowOffX, b3y + shadowOffY,
         0.02, 0.08, 0.10, 0.22,
         0.03,
       );
     }
 
     this.dfGeometry.setDrawRange(0, vertCursor);
-    this.dfPosAttr.needsUpdate = true;
-    this.dfColAttr.needsUpdate = true;
+    if (vertCursor > 0 || this.lastDfVertCursor !== 0) {
+      this.lastDfVertCursor = vertCursor;
+      if (vertCursor > 0) {
+        this.dfPosAttr.clearUpdateRanges();
+        this.dfPosAttr.addUpdateRange(0, vertCursor * 3);
+        this.dfPosAttr.needsUpdate = true;
+        this.dfColAttr.clearUpdateRanges();
+        this.dfColAttr.addUpdateRange(0, vertCursor * 4);
+        this.dfColAttr.needsUpdate = true;
+      }
+    }
 
     this.dfShadowGeometry.setDrawRange(0, shadowVertCursor);
-    this.dfShadowPosAttr.needsUpdate = true;
-    this.dfShadowColAttr.needsUpdate = true;
+    if (shadowVertCursor > 0 || this.lastDfShadowVertCursor !== 0) {
+      this.lastDfShadowVertCursor = shadowVertCursor;
+      if (shadowVertCursor > 0) {
+        this.dfShadowPosAttr.clearUpdateRanges();
+        this.dfShadowPosAttr.addUpdateRange(0, shadowVertCursor * 3);
+        this.dfShadowPosAttr.needsUpdate = true;
+        this.dfShadowColAttr.clearUpdateRanges();
+        this.dfShadowColAttr.addUpdateRange(0, shadowVertCursor * 4);
+        this.dfShadowColAttr.needsUpdate = true;
+      }
+    }
   }
 
   /**
@@ -1065,33 +1088,25 @@ export class PondFaunaPass {
 
     const dx = targetX - mouthX;
     const dy = targetY - mouthY;
-    const dist = Math.hypot(dx, dy);
+    const dist = Math.sqrt(dx * dx + dy * dy);
     if (dist <= 0.5) {
       this.tongueGeometry.setDrawRange(0, 0);
       return;
     }
 
-    const nx = -dy / dist;
-    const ny = dx / dist;
-    const tw = 0.8; // Tongue half-width
+    const tw = 0.8;
+    const nx = (-dy / dist) * tw;
+    const ny = (dx / dist) * tw;
 
-    const p0 = vec(mouthX + nx * tw, mouthY + ny * tw);
-    const p1 = vec(mouthX - nx * tw, mouthY - ny * tw);
-    const p2 = vec(targetX - nx * tw, targetY - ny * tw);
-    const p3 = vec(targetX + nx * tw, targetY + ny * tw);
-
-    const pts = [p0, p1, p2, p0, p2, p3];
-    for (let i = 0; i < 6; i++) {
-      this.tonguePositions[i * 3] = pts[i].x;
-      this.tonguePositions[i * 3 + 1] = pts[i].y;
-      this.tonguePositions[i * 3 + 2] = 0.16;
-
-      // Vivid rose coral tongue color
-      this.tongueColors[i * 4] = 0.98;
-      this.tongueColors[i * 4 + 1] = 0.32;
-      this.tongueColors[i * 4 + 2] = 0.42;
-      this.tongueColors[i * 4 + 3] = 0.95;
-    }
+    this.writeColorQuad(
+      this.tonguePositions, this.tongueColors, 0,
+      mouthX + nx, mouthY + ny,
+      mouthX - nx, mouthY - ny,
+      targetX - nx, targetY - ny,
+      targetX + nx, targetY + ny,
+      0.98, 0.32, 0.42, 0.95,
+      0.16,
+    );
 
     this.tongueGeometry.setDrawRange(0, 6);
     this.tonguePosAttr.needsUpdate = true;
@@ -1333,60 +1348,34 @@ export class PondFaunaPass {
     }
 
     let cursor = 0;
-    const writeQuad = (
-      bufPos: Float32Array,
-      bufCol: Float32Array,
-      vCursor: number,
-      cx: number, cy: number,
-      halfW: number, halfH: number,
-      r: number, g: number, b: number, a: number,
-      z = 0.14,
-    ): number => {
-      const p0 = { x: cx - halfW, y: cy - halfH };
-      const p1 = { x: cx + halfW, y: cy - halfH };
-      const p2 = { x: cx + halfW, y: cy + halfH };
-      const p3 = { x: cx - halfW, y: cy + halfH };
-      const pts = [p0, p1, p2, p0, p2, p3];
-      for (let i = 0; i < 6; i++) {
-        const idx = vCursor + i;
-        bufPos[idx * 3] = pts[i].x;
-        bufPos[idx * 3 + 1] = pts[i].y;
-        bufPos[idx * 3 + 2] = z;
-
-        bufCol[idx * 4] = r;
-        bufCol[idx * 4 + 1] = g;
-        bufCol[idx * 4 + 2] = b;
-        bufCol[idx * 4 + 3] = a;
-      }
-      return vCursor + 6;
-    };
-
-    for (const ff of this.fireflies) {
+    for (let i = 0; i < this.fireflies.length; i++) {
       if (cursor + 12 > PondFaunaPass.MAX_FF_VERTS) break;
+      const ff = this.fireflies[i];
 
-      // Natural firefly flash curve: sharp rhythmic emission + glowing tail
       const sinVal = Math.sin(ff.flashPhase);
-      const flashFactor = Math.pow(Math.max(0, sinVal), 2.2);
+      const flashFactor = sinVal > 0 ? Math.pow(sinVal, 2.2) : 0;
       const ambientGlow = 0.12 + 0.08 * Math.sin(time * 2.2 + ff.id);
       const brightness = clamp(ambientGlow + flashFactor * 0.88, 0, 1);
 
-      // 1. Soft Luminous Halo (warm lime-yellow aura)
-      const haloA = brightness * 0.40;
-      cursor = writeQuad(
+      const hr = ff.haloRadius;
+      cursor = this.writeColorQuad(
         this.ffPositions, this.ffColors, cursor,
-        ff.x, ff.y,
-        ff.haloRadius, ff.haloRadius,
-        ff.color.r * 0.75, ff.color.g, ff.color.b * 0.25, haloA,
+        ff.x - hr, ff.y - hr,
+        ff.x + hr, ff.y - hr,
+        ff.x + hr, ff.y + hr,
+        ff.x - hr, ff.y + hr,
+        ff.color.r * 0.75, ff.color.g, ff.color.b * 0.25, brightness * 0.40,
         0.14,
       );
 
-      // 2. Bright Bioluminescent Core (warm white-yellow light center)
-      const coreA = clamp(brightness * 1.15, 0, 1);
-      cursor = writeQuad(
+      const cr = ff.coreRadius;
+      cursor = this.writeColorQuad(
         this.ffPositions, this.ffColors, cursor,
-        ff.x, ff.y,
-        ff.coreRadius, ff.coreRadius,
-        1.0, 1.0, 0.65, coreA,
+        ff.x - cr, ff.y - cr,
+        ff.x + cr, ff.y - cr,
+        ff.x + cr, ff.y + cr,
+        ff.x - cr, ff.y + cr,
+        1.0, 1.0, 0.65, clamp(brightness * 1.15, 0, 1),
         0.16,
       );
     }

@@ -2,6 +2,7 @@ import * as THREE from "three";
 import {
   BUTTERFLIES,
   BUTTERFLY_SPAWNS,
+  CANVAS,
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
   LOTUS,
@@ -59,17 +60,6 @@ let PALETTES: ButterflyPalette[] = BUTTERFLIES.palettes.map(
 
 const SHADOW_COLOR = new THREE.Color(BUTTERFLIES.shadow.color);
 
-function length(vector: SurfacePoint): number {
-  return Math.hypot(vector.x, vector.y);
-}
-
-function normalize(vector: SurfacePoint, fallback: SurfacePoint): SurfacePoint {
-  const magnitude = length(vector);
-  return magnitude > 0.0001
-    ? { x: vector.x / magnitude, y: vector.y / magnitude }
-    : fallback;
-}
-
 export class ButterflyPass {
   public readonly shadowGroup = new THREE.Group();
   public readonly group = new THREE.Group();
@@ -102,6 +92,7 @@ export class ButterflyPass {
   });
   private butterflies: Butterfly[] = [];
   private lastTime = -1;
+  private readonly flowerPosScratch: SurfacePoint = { x: 0, y: 0 };
 
   public constructor() {
     this.butterflies = this.createButterflies();
@@ -256,42 +247,62 @@ export class ButterflyPass {
     butterfly.turnTimer -= deltaTime;
     if (butterfly.turnTimer <= 0) this.chooseTurn(butterfly);
 
-    let target = butterfly.wanderTarget;
+    let targetX = butterfly.wanderTarget.x;
+    let targetY = butterfly.wanderTarget.y;
     let targetSpeed = butterfly.cruiseSpeed;
     if (butterfly.state === "approach") {
-      target = this.flowerPosition(butterfly.flowerIndex, time);
+      this.writeFlowerPosition(butterfly.flowerIndex, time, this.flowerPosScratch);
+      targetX = this.flowerPosScratch.x;
+      targetY = this.flowerPosScratch.y;
       targetSpeed = BUTTERFLIES.flowerApproachSpeed;
-      if (this.distance(butterfly.position, target) < BUTTERFLIES.flowerArrivalRadius) {
+      const adx = butterfly.position.x - targetX;
+      const ady = butterfly.position.y - targetY;
+      if (adx * adx + ady * ady < BUTTERFLIES.flowerArrivalRadius * BUTTERFLIES.flowerArrivalRadius) {
         this.beginOrbit(butterfly);
       }
     } else if (butterfly.state === "orbit") {
       butterfly.orbitAngle +=
         butterfly.orbitSpeed * butterfly.orbitDirection * deltaTime;
-      const flower = this.flowerPosition(butterfly.flowerIndex, time);
-      target = {
-        x: flower.x + Math.cos(butterfly.orbitAngle) * butterfly.orbitRadius,
-        y: flower.y + Math.sin(butterfly.orbitAngle) * butterfly.orbitRadius,
-      };
+      this.writeFlowerPosition(butterfly.flowerIndex, time, this.flowerPosScratch);
+      targetX = this.flowerPosScratch.x + Math.cos(butterfly.orbitAngle) * butterfly.orbitRadius;
+      targetY = this.flowerPosScratch.y + Math.sin(butterfly.orbitAngle) * butterfly.orbitRadius;
       targetSpeed = butterfly.cruiseSpeed * 0.72;
     } else if (butterfly.state === "rest") {
-      const flower = this.flowerPosition(butterfly.flowerIndex, time);
-      target = {
-        x: flower.x + butterfly.restOffset.x,
-        y: flower.y + butterfly.restOffset.y,
-      };
+      this.writeFlowerPosition(butterfly.flowerIndex, time, this.flowerPosScratch);
+      targetX = this.flowerPosScratch.x + butterfly.restOffset.x;
+      targetY = this.flowerPosScratch.y + butterfly.restOffset.y;
       targetSpeed = butterfly.cruiseSpeed * 0.12;
-    } else if (this.distance(butterfly.position, target) < 12) {
-      this.chooseWanderTarget(butterfly);
-      target = butterfly.wanderTarget;
+    } else {
+      const wdx = butterfly.position.x - targetX;
+      const wdy = butterfly.position.y - targetY;
+      if (wdx * wdx + wdy * wdy < 144) {
+        this.chooseWanderTarget(butterfly);
+        targetX = butterfly.wanderTarget.x;
+        targetY = butterfly.wanderTarget.y;
+      }
     }
 
-    const directDirection = normalize(
-      {
-        x: target.x - butterfly.position.x,
-        y: target.y - butterfly.position.y,
-      },
-      normalize(butterfly.velocity, { x: 1, y: 0 }),
-    );
+    const tdx = targetX - butterfly.position.x;
+    const tdy = targetY - butterfly.position.y;
+    const tMag = Math.sqrt(tdx * tdx + tdy * tdy);
+    let directX: number;
+    let directY: number;
+    if (tMag > 0.0001) {
+      directX = tdx / tMag;
+      directY = tdy / tMag;
+    } else {
+      const vMag = Math.sqrt(
+        butterfly.velocity.x * butterfly.velocity.x +
+        butterfly.velocity.y * butterfly.velocity.y,
+      );
+      if (vMag > 0.0001) {
+        directX = butterfly.velocity.x / vMag;
+        directY = butterfly.velocity.y / vMag;
+      } else {
+        directX = 1;
+        directY = 0;
+      }
+    }
     const turnScale =
       butterfly.state === "wander"
         ? 1
@@ -315,10 +326,8 @@ export class ButterflyPass {
     const turn = butterfly.turnAngle * turnScale + curvedFlight;
     const cosine = Math.cos(turn);
     const sine = Math.sin(turn);
-    const direction = {
-      x: directDirection.x * cosine - directDirection.y * sine,
-      y: directDirection.x * sine + directDirection.y * cosine,
-    };
+    const dirX = directX * cosine - directY * sine;
+    const dirY = directX * sine + directY * cosine;
     const wobble =
       Math.sin(time * 1.45 + butterfly.phase) *
       BUTTERFLIES.driftAmount *
@@ -331,18 +340,14 @@ export class ButterflyPass {
             (Math.sin(time * 0.73 + butterfly.speedPhase) * 0.68 +
               Math.sin(time * 1.91 + butterfly.speedPhase * 1.4) * 0.32);
     targetSpeed *= speedPulse;
-    const desiredVelocity = {
-      x: direction.x * targetSpeed - direction.y * wobble,
-      y: direction.y * targetSpeed + direction.x * wobble,
-    };
+    const desiredVx = dirX * targetSpeed - dirY * wobble;
+    const desiredVy = dirY * targetSpeed + dirX * wobble;
     const steering = Math.min(
       1,
       BUTTERFLIES.turnResponsiveness * deltaTime,
     );
-    butterfly.velocity.x +=
-      (desiredVelocity.x - butterfly.velocity.x) * steering;
-    butterfly.velocity.y +=
-      (desiredVelocity.y - butterfly.velocity.y) * steering;
+    butterfly.velocity.x += (desiredVx - butterfly.velocity.x) * steering;
+    butterfly.velocity.y += (desiredVy - butterfly.velocity.y) * steering;
     butterfly.position.x += butterfly.velocity.x * deltaTime;
     butterfly.position.y += butterfly.velocity.y * deltaTime;
 
@@ -391,10 +396,11 @@ export class ButterflyPass {
       butterfly,
       BUTTERFLIES.wanderDuration,
     );
-    butterfly.cruiseSpeed = this.randomRange(butterfly, [
+    butterfly.cruiseSpeed = this.randomRangeValues(
+      butterfly,
       BUTTERFLIES.minimumSpeed,
       BUTTERFLIES.maximumSpeed,
-    ]);
+    );
     butterfly.flapSpeed = this.randomRange(butterfly, BUTTERFLIES.flapSpeed);
     butterfly.curveFrequency = this.randomRange(
       butterfly,
@@ -439,10 +445,8 @@ export class ButterflyPass {
     );
     const angle = this.random(butterfly) * Math.PI * 2;
     const radius = this.random(butterfly) * 2.4;
-    butterfly.restOffset = {
-      x: Math.cos(angle) * radius,
-      y: Math.sin(angle) * radius,
-    };
+    butterfly.restOffset.x = Math.cos(angle) * radius;
+    butterfly.restOffset.y = Math.sin(angle) * radius;
   }
 
   private chooseWanderTarget(butterfly: Butterfly): void {
@@ -455,16 +459,14 @@ export class ButterflyPass {
       butterfly,
       BUTTERFLIES.wanderTargetDistance,
     );
-    butterfly.wanderTarget = {
-      x: Math.max(
-        margin,
-        Math.min(CANVAS_WIDTH - margin, butterfly.position.x + Math.cos(angle) * distance),
-      ),
-      y: Math.max(
-        margin,
-        Math.min(CANVAS_HEIGHT - margin, butterfly.position.y + Math.sin(angle) * distance),
-      ),
-    };
+    butterfly.wanderTarget.x = Math.max(
+      margin,
+      Math.min(CANVAS_WIDTH - margin, butterfly.position.x + Math.cos(angle) * distance),
+    );
+    butterfly.wanderTarget.y = Math.max(
+      margin,
+      Math.min(CANVAS_HEIGHT - margin, butterfly.position.y + Math.sin(angle) * distance),
+    );
   }
 
   private chooseTurn(butterfly: Butterfly): void {
@@ -480,38 +482,59 @@ export class ButterflyPass {
   }
 
   private visibleFlowerCount(): number {
-    return LOTUS_FLOWERS.slice(0, LOTUS.visibleFlowerCount).filter(
-      (flower) => flower.leafIndex < LOTUS.visibleLeafCount,
-    ).length;
+    const limit = Math.min(LOTUS.visibleFlowerCount, LOTUS_FLOWERS.length);
+    const leafLimit = LOTUS.visibleLeafCount;
+    let count = 0;
+    for (let i = 0; i < limit; i += 1) {
+      if (LOTUS_FLOWERS[i].leafIndex < leafLimit) count += 1;
+    }
+    return count;
   }
 
-  private flowerPosition(flowerIndex: number, time: number): SurfacePoint {
-    const flowers = LOTUS_FLOWERS.slice(0, LOTUS.visibleFlowerCount).filter(
-      (flower) => flower.leafIndex < LOTUS.visibleLeafCount,
-    );
-    const flower = flowers[Math.min(flowerIndex, flowers.length - 1)];
-    if (!flower) return { x: CANVAS_WIDTH * 0.5, y: CANVAS_HEIGHT * 0.5 };
-    const leaf = LOTUS_LEAVES[flower.leafIndex];
-    const placement = viewportPoint(leaf.x, leaf.y);
-    return {
-      x:
-        placement.x +
-        Math.sin(time * 0.12 + leaf.phase) * LOTUS.driftX +
-        flower.offsetX,
-      y:
-        placement.y +
-        Math.cos(time * 0.15 + leaf.phase * 1.3) * LOTUS.driftY +
-        flower.offsetY,
-    };
+  private writeFlowerPosition(
+    flowerIndex: number,
+    time: number,
+    out: SurfacePoint,
+  ): void {
+    const limit = Math.min(LOTUS.visibleFlowerCount, LOTUS_FLOWERS.length);
+    const leafLimit = LOTUS.visibleLeafCount;
+    let chosen: (typeof LOTUS_FLOWERS)[number] | undefined;
+    let seen = 0;
+    for (let i = 0; i < limit; i += 1) {
+      const candidate = LOTUS_FLOWERS[i];
+      if (candidate.leafIndex >= leafLimit) continue;
+      chosen = candidate;
+      if (seen === flowerIndex) break;
+      seen += 1;
+    }
+    if (!chosen) {
+      out.x = CANVAS_WIDTH * 0.5;
+      out.y = CANVAS_HEIGHT * 0.5;
+      return;
+    }
+    const leaf = LOTUS_LEAVES[chosen.leafIndex];
+    out.x =
+      (leaf.x / CANVAS.width) * CANVAS_WIDTH +
+      Math.sin(time * 0.12 + leaf.phase) * LOTUS.driftX +
+      chosen.offsetX;
+    out.y =
+      (leaf.y / CANVAS.height) * CANVAS_HEIGHT +
+      Math.cos(time * 0.15 + leaf.phase * 1.3) * LOTUS.driftY +
+      chosen.offsetY;
   }
 
   private drawButterfly(butterfly: Butterfly, time: number): void {
     const palette = PALETTES[butterfly.palette % PALETTES.length];
-    const forward = normalize(butterfly.velocity, {
-      x: Math.cos(butterfly.phase),
-      y: Math.sin(butterfly.phase),
-    });
-    const side = { x: -forward.y, y: forward.x };
+    const vx = butterfly.velocity.x;
+    const vy = butterfly.velocity.y;
+    const vMag = Math.sqrt(vx * vx + vy * vy);
+    const fx = vMag > 0.0001 ? vx / vMag : Math.cos(butterfly.phase);
+    const fy = vMag > 0.0001 ? vy / vMag : Math.sin(butterfly.phase);
+    const sx = -fy;
+    const sy = fx;
+    const px = butterfly.position.x;
+    const py = butterfly.position.y;
+
     const resting = butterfly.state === "rest";
     const flap = resting
       ? 0.2
@@ -521,12 +544,12 @@ export class ButterflyPass {
 
     this.drawWings(
       this.shadowBatch,
-      {
-        x: butterfly.position.x + BUTTERFLIES.shadow.offset.x,
-        y: butterfly.position.y + BUTTERFLIES.shadow.offset.y,
-      },
-      forward,
-      side,
+      px + BUTTERFLIES.shadow.offset.x,
+      py + BUTTERFLIES.shadow.offset.y,
+      fx,
+      fy,
+      sx,
+      sy,
       BUTTERFLIES.wingLength * BUTTERFLIES.shadow.scale,
       wingWidth * BUTTERFLIES.shadow.scale,
       SHADOW_COLOR,
@@ -534,128 +557,106 @@ export class ButterflyPass {
     );
     this.drawWings(
       this.shapeBatch,
-      butterfly.position,
-      forward,
-      side,
+      px,
+      py,
+      fx,
+      fy,
+      sx,
+      sy,
       BUTTERFLIES.wingLength,
       wingWidth,
       palette.wing,
       palette.wingLight,
     );
 
-    const bodyFront = {
-      x: butterfly.position.x + forward.x * BUTTERFLIES.bodyLength * 0.58,
-      y: butterfly.position.y + forward.y * BUTTERFLIES.bodyLength * 0.58,
-    };
-    const bodyBack = {
-      x: butterfly.position.x - forward.x * BUTTERFLIES.bodyLength * 0.58,
-      y: butterfly.position.y - forward.y * BUTTERFLIES.bodyLength * 0.58,
-    };
-    const bodySide = {
-      x: side.x * BUTTERFLIES.bodyWidth,
-      y: side.y * BUTTERFLIES.bodyWidth,
-    };
-    this.shapeBatch.triangle(
-      { x: bodyFront.x + bodySide.x, y: bodyFront.y + bodySide.y },
-      { x: bodyFront.x - bodySide.x, y: bodyFront.y - bodySide.y },
-      { x: bodyBack.x - bodySide.x, y: bodyBack.y - bodySide.y },
+    const halfBodyLen = BUTTERFLIES.bodyLength * 0.58;
+    const bfX = px + fx * halfBodyLen;
+    const bfY = py + fy * halfBodyLen;
+    const bbX = px - fx * halfBodyLen;
+    const bbY = py - fy * halfBodyLen;
+    const bsX = sx * BUTTERFLIES.bodyWidth;
+    const bsY = sy * BUTTERFLIES.bodyWidth;
+
+    this.shapeBatch.triangleDirect(
+      bfX + bsX, bfY + bsY,
+      bfX - bsX, bfY - bsY,
+      bbX - bsX, bbY - bsY,
       palette.body,
     );
-    this.shapeBatch.triangle(
-      { x: bodyFront.x + bodySide.x, y: bodyFront.y + bodySide.y },
-      { x: bodyBack.x - bodySide.x, y: bodyBack.y - bodySide.y },
-      { x: bodyBack.x + bodySide.x, y: bodyBack.y + bodySide.y },
+    this.shapeBatch.triangleDirect(
+      bfX + bsX, bfY + bsY,
+      bbX - bsX, bbY - bsY,
+      bbX + bsX, bbY + bsY,
       palette.body,
     );
-    this.shapeBatch.circle(bodyFront, BUTTERFLIES.headRadius, palette.body, 6);
+    this.shapeBatch.circleDirect(bfX, bfY, BUTTERFLIES.headRadius, palette.body, 6);
 
     const spotDistance = wingWidth * 0.68;
-    for (const direction of [-1, 1]) {
-      this.shapeBatch.circle(
-        {
-          x:
-            butterfly.position.x +
-            side.x * spotDistance * direction -
-            forward.x * BUTTERFLIES.wingLength * 0.08,
-          y:
-            butterfly.position.y +
-            side.y * spotDistance * direction -
-            forward.y * BUTTERFLIES.wingLength * 0.08,
-        },
-        BUTTERFLIES.wingSpotRadius,
-        palette.accent,
-        5,
-      );
-    }
+    const spotBaseX = px - fx * (BUTTERFLIES.wingLength * 0.08);
+    const spotBaseY = py - fy * (BUTTERFLIES.wingLength * 0.08);
+    this.shapeBatch.circleDirect(
+      spotBaseX - sx * spotDistance,
+      spotBaseY - sy * spotDistance,
+      BUTTERFLIES.wingSpotRadius,
+      palette.accent,
+      5,
+    );
+    this.shapeBatch.circleDirect(
+      spotBaseX + sx * spotDistance,
+      spotBaseY + sy * spotDistance,
+      BUTTERFLIES.wingSpotRadius,
+      palette.accent,
+      5,
+    );
 
-    const antennaRoot = {
-      x: bodyFront.x + forward.x * BUTTERFLIES.headRadius * 0.4,
-      y: bodyFront.y + forward.y * BUTTERFLIES.headRadius * 0.4,
-    };
-    for (const direction of [-1, 1]) {
-      this.lineBatch.line(
-        antennaRoot,
-        {
-          x:
-            antennaRoot.x +
-            forward.x * 2.0 +
-            side.x * direction * 0.95,
-          y:
-            antennaRoot.y +
-            forward.y * 2.0 +
-            side.y * direction * 0.95,
-        },
-        palette.body,
-      );
-    }
+    const antRootX = bfX + fx * (BUTTERFLIES.headRadius * 0.4);
+    const antRootY = bfY + fy * (BUTTERFLIES.headRadius * 0.4);
+    const antFwdX = antRootX + fx * 2.0;
+    const antFwdY = antRootY + fy * 2.0;
+    this.lineBatch.lineDirect(
+      antRootX, antRootY,
+      antFwdX - sx * 0.95, antFwdY - sy * 0.95,
+      palette.body,
+    );
+    this.lineBatch.lineDirect(
+      antRootX, antRootY,
+      antFwdX + sx * 0.95, antFwdY + sy * 0.95,
+      palette.body,
+    );
   }
 
   private drawWings(
     batch: SurfaceGeometryBatch,
-    center: SurfacePoint,
-    forward: SurfacePoint,
-    side: SurfacePoint,
-    length: number,
+    cx: number,
+    cy: number,
+    fx: number,
+    fy: number,
+    sx: number,
+    sy: number,
+    wingLen: number,
     width: number,
     primary: THREE.Color,
     light: THREE.Color,
   ): void {
-    for (const direction of [-1, 1]) {
-      const shoulder = {
-        x: center.x + forward.x * length * 0.2,
-        y: center.y + forward.y * length * 0.2,
-      };
-      const outerFront = {
-        x:
-          center.x +
-          side.x * width * direction +
-          forward.x * length * 0.42,
-        y:
-          center.y +
-          side.y * width * direction +
-          forward.y * length * 0.42,
-      };
-      const outerBack = {
-        x:
-          center.x +
-          side.x * width * 0.82 * direction -
-          forward.x * length * 0.48,
-        y:
-          center.y +
-          side.y * width * 0.82 * direction -
-          forward.y * length * 0.48,
-      };
-      const tail = {
-        x: center.x - forward.x * length * 0.68,
-        y: center.y - forward.y * length * 0.68,
-      };
-      batch.triangle(shoulder, outerFront, outerBack, light);
-      batch.triangle(shoulder, outerBack, tail, primary);
-    }
-  }
+    const shX = cx + fx * (wingLen * 0.2);
+    const shY = cy + fy * (wingLen * 0.2);
+    const ofBaseX = cx + fx * (wingLen * 0.42);
+    const ofBaseY = cy + fy * (wingLen * 0.42);
+    const obBaseX = cx - fx * (wingLen * 0.48);
+    const obBaseY = cy - fy * (wingLen * 0.48);
+    const tailX = cx - fx * (wingLen * 0.68);
+    const tailY = cy - fy * (wingLen * 0.68);
+    const wBack = width * 0.82;
 
-  private distance(a: SurfacePoint, b: SurfacePoint): number {
-    return Math.hypot(a.x - b.x, a.y - b.y);
+    for (let sIdx = 0; sIdx < 2; sIdx += 1) {
+      const direction = sIdx === 0 ? -1 : 1;
+      const ofX = ofBaseX + sx * (width * direction);
+      const ofY = ofBaseY + sy * (width * direction);
+      const obX = obBaseX + sx * (wBack * direction);
+      const obY = obBaseY + sy * (wBack * direction);
+      batch.triangleDirect(shX, shY, ofX, ofY, obX, obY, light);
+      batch.triangleDirect(shX, shY, obX, obY, tailX, tailY, primary);
+    }
   }
 
   private random(butterfly: Butterfly): number {
@@ -669,5 +670,13 @@ export class ButterflyPass {
     range: readonly [number, number],
   ): number {
     return range[0] + this.random(butterfly) * (range[1] - range[0]);
+  }
+
+  private randomRangeValues(
+    butterfly: Butterfly,
+    low: number,
+    high: number,
+  ): number {
+    return low + this.random(butterfly) * (high - low);
   }
 }

@@ -3,12 +3,45 @@ import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
   MAX_RIPPLES,
-  MAX_RIPPLE_TYPES,
   RIPPLES,
   WATER,
 } from "./config";
-import { RIPPLE_TYPE_ORDER } from "./ripple-system";
+import type { RippleType } from "./ripple-system";
 import { School } from "./school";
+
+function glslSmoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Precomputes pixel-invariant ripple parameters on CPU so the full-screen
+ * fragment shader avoids per-pixel profile branching, smoothstep, and decay math.
+ * Returns true when the ripple contributes a non-zero displacement.
+ */
+export function packWaterRippleUniform(
+  out: THREE.Vector4,
+  sharpnessOut: Float32Array,
+  index: number,
+  centerX: number,
+  centerY: number,
+  age: number,
+  strength: number,
+  profile: (typeof RIPPLES.types)[RippleType],
+): boolean {
+  const lifetime = Math.max(profile.lifetime, 0.001);
+  const clampedStrength = Math.min(1.999, Math.max(0, strength));
+  const fade = 1 - glslSmoothstep(lifetime * profile.fadeStart, lifetime, age);
+  const life = Math.min(1, Math.max(0, age / lifetime));
+  const amplitude =
+    fade * clampedStrength * (1 - life * profile.strengthDecay) * profile.distortion;
+  if (Math.abs(amplitude) <= 1e-6) return false;
+  const radius = profile.startRadius + age * profile.expansionSpeed;
+  out.set(centerX, centerY, radius, amplitude);
+  sharpnessOut[index] = profile.bandSharpness;
+  return true;
+}
 
 const vertexShader = /* glsl */ `
   varying vec2 vUv;
@@ -19,21 +52,10 @@ const vertexShader = /* glsl */ `
   }
 `;
 
-function rippleProfileSelection(uniformName: string): string {
-  return Array.from(
-    { length: Math.max(0, MAX_RIPPLE_TYPES - 1) },
-    (_, offset) => {
-      const index = offset + 1;
-      return `if (typeIndex > ${index - 0.5}) profile = ${uniformName}[${index}];`;
-    },
-  ).join("\n    ");
-}
-
 const fragmentShader = /* glsl */ `
   precision highp float;
 
   #define MAX_RIPPLES ${MAX_RIPPLES}
-  #define MAX_RIPPLE_TYPES ${MAX_RIPPLE_TYPES}
 
   uniform sampler2D uUnderwater;
   uniform sampler2D uDisturbance;
@@ -41,8 +63,7 @@ const fragmentShader = /* glsl */ `
   uniform float uTime;
   uniform int uRippleCount;
   uniform vec4 uRipples[MAX_RIPPLES];
-  uniform vec4 uRipplePhysics[MAX_RIPPLE_TYPES];
-  uniform vec4 uRippleCurves[MAX_RIPPLE_TYPES];
+  uniform float uRippleSharpness[MAX_RIPPLES];
   uniform vec3 uColorTint;
   uniform float uClarity;
   uniform float uShowCurrentEffect;
@@ -70,18 +91,6 @@ const fragmentShader = /* glsl */ `
   uniform float uDetailCurrentTime;
   varying vec2 vUv;
 
-  vec4 ripplePhysics(float typeIndex) {
-    vec4 profile = uRipplePhysics[0];
-    ${rippleProfileSelection("uRipplePhysics")}
-    return profile;
-  }
-
-  vec4 rippleCurves(float typeIndex) {
-    vec4 profile = uRippleCurves[0];
-    ${rippleProfileSelection("uRippleCurves")}
-    return profile;
-  }
-
   vec2 hash22(vec2 point) {
     vec2 value = vec2(
       dot(point, vec2(127.1, 311.7)),
@@ -90,18 +99,20 @@ const fragmentShader = /* glsl */ `
     return fract(sin(value) * 43758.5453);
   }
 
+  float hash21x(vec2 point) {
+    return fract(sin(dot(point, vec2(127.1, 311.7))) * 43758.5453);
+  }
+
   float valueNoise(vec2 point) {
     vec2 cell = floor(point);
     vec2 local = fract(point);
     local = local * local * (3.0 - 2.0 * local);
 
-    float bottomLeft = hash22(cell).x;
-    float bottomRight = hash22(cell + vec2(1.0, 0.0)).x;
-    float topLeft = hash22(cell + vec2(0.0, 1.0)).x;
-    float topRight = hash22(cell + vec2(1.0, 1.0)).x;
+    float d00 = dot(cell, vec2(127.1, 311.7));
+    vec4 h = fract(sin(d00 + vec4(0.0, 127.1, 311.7, 438.8)) * 43758.5453);
     return mix(
-      mix(bottomLeft, bottomRight, local.x),
-      mix(topLeft, topRight, local.x),
+      mix(h.x, h.y, local.x),
+      mix(h.z, h.w, local.x),
       local.y
     );
   }
@@ -134,195 +145,164 @@ const fragmentShader = /* glsl */ `
   float cellularBorderDistance(vec2 point) {
     vec2 cell = floor(point);
     vec2 local = fract(point);
-    float nearest = 10.0;
-    float secondNearest = 10.0;
+    // Compare squared normalized distances in the 3x3 loop; only 2 sqrts at the end.
+    float nearestSq = 100.0;
+    float secondNearestSq = 100.0;
 
     for (int y = -1; y <= 1; y++) {
       for (int x = -1; x <= 1; x++) {
         vec2 neighbour = vec2(float(x), float(y));
-        vec2 seed = hash22(cell + neighbour);
+        vec2 cellNeighbor = cell + neighbour;
+        vec2 seed = hash22(cellNeighbor);
         vec2 animatedPoint = 0.5 + 0.32 * sin(6.2831853 * seed);
         vec2 pointDelta = neighbour + animatedPoint - local;
         float influence = mix(
           0.68,
           1.38,
-          hash22(cell + neighbour + vec2(41.7, 13.2)).x
+          hash21x(cellNeighbor + vec2(41.7, 13.2))
         );
-        float distanceToPoint = length(pointDelta) / influence;
-        if (distanceToPoint < nearest) {
-          secondNearest = nearest;
-          nearest = distanceToPoint;
-        } else if (distanceToPoint < secondNearest) {
-          secondNearest = distanceToPoint;
+        float distSq = dot(pointDelta, pointDelta) / (influence * influence);
+        if (distSq < nearestSq) {
+          secondNearestSq = nearestSq;
+          nearestSq = distSq;
+        } else if (distSq < secondNearestSq) {
+          secondNearestSq = distSq;
         }
       }
     }
 
-    return secondNearest - nearest;
+    return sqrt(secondNearestSq) - sqrt(nearestSq);
   }
 
-  vec2 directionalWavePixel(vec2 pixel, vec2 resolution, float time) {
-    float aspect = resolution.x / resolution.y;
-    vec2 centered = (pixel / resolution - 0.5) * vec2(aspect, 1.0);
-
-    float phaseA =
-      dot(centered, uWaveDirectionA)
-      * uWaveFrequency.x
-      - time * uWaveSpeed.x;
-    float phaseB =
-      dot(centered, uWaveDirectionB)
-      * uWaveFrequency.y
-      - time * uWaveSpeed.y;
-    float phaseC =
-      dot(centered, uWaveDirectionC)
-      * uWaveFrequency.z
-      - time * uWaveSpeed.z;
-
-    vec2 slope =
-      uWaveDirectionA
-      * sin(phaseA)
-      * uWaveStrength.x
-      + uWaveDirectionB
-      * sin(phaseB)
-      * uWaveStrength.y
-      + uWaveDirectionC
-      * sin(phaseC)
-      * uWaveStrength.z;
-    vec2 uvOffset =
-      slope
-      * vec2(1.0 / aspect, 1.0)
-      * uCurrentAmplitude;
-    return pixel + uvOffset * resolution;
+  vec2 directionalWaveOffset(vec3 basePhase, float time, float waveScale) {
+    vec3 s = sin(basePhase - time * uWaveSpeed) * uWaveStrength;
+    return (
+      uWaveDirectionA * s.x
+      + uWaveDirectionB * s.y
+      + uWaveDirectionC * s.z
+    ) * waveScale;
   }
 
   void main() {
+    vec2 invResolution = 1.0 / uResolution;
     vec2 pixel = vec2(vUv.x * uResolution.x, (1.0 - vUv.y) * uResolution.y);
-    vec2 displacement = vec2(
+    vec2 pixelDisplacement = vec2(
       sin(pixel.y * 0.051 + uTime * 0.31) + sin(pixel.y * 0.017 - uTime * 0.19),
       cos(pixel.x * 0.043 - uTime * 0.23) + sin(pixel.x * 0.014 + uTime * 0.16)
-    ) * 0.13 / uResolution;
+    ) * 0.13;
 
     for (int index = 0; index < MAX_RIPPLES; index++) {
       if (index >= uRippleCount) break;
 
       vec4 ripple = uRipples[index];
-      float typeIndex = floor(ripple.w * 0.5);
-      float strength = mod(ripple.w, 2.0);
-      vec4 physics = ripplePhysics(typeIndex);
-      vec4 curves = rippleCurves(typeIndex);
       vec2 delta = pixel - ripple.xy;
       float distanceToCenter = length(delta);
-      vec2 radial = delta / max(distanceToCenter, 0.001);
-      float radius =
-        physics.y
-        + ripple.z * physics.z;
-      float signedDistance = distanceToCenter - radius;
-      float fade = 1.0 - smoothstep(
-        physics.x * curves.y,
-        physics.x,
-        ripple.z
-      );
-      float life = clamp(ripple.z / max(physics.x, 0.001), 0.0, 1.0);
-      float distortionBand =
-        exp(-abs(signedDistance) * curves.x)
-        * fade
-        * strength
-        * (1.0 - life * curves.z);
-      float direction = signedDistance < 0.0 ? -1.0 : 1.0;
-
-      displacement +=
-        vec2(radial.x, -radial.y)
-        * direction
-        * distortionBand
-        * physics.w
-        / uResolution;
+      float signedDistance = distanceToCenter - ripple.z;
+      float weight = exp(-abs(signedDistance) * uRippleSharpness[index]) * ripple.w;
+      float scale = (signedDistance < 0.0 ? -weight : weight) / max(distanceToCenter, 0.001);
+      pixelDisplacement += vec2(delta.x, -delta.y) * scale;
     }
 
     vec2 localDisturbance = texture2D(uDisturbance, vUv).xy;
-    displacement +=
-      vec2(localDisturbance.x, -localDisturbance.y) / uResolution;
+    pixelDisplacement += vec2(localDisturbance.x, -localDisturbance.y);
 
-    vec2 sampleUv = clamp(vUv + displacement, vec2(0.002), vec2(0.998));
+    vec2 sampleUv = clamp(vUv + pixelDisplacement * invResolution, vec2(0.002), vec2(0.998));
     vec3 color = texture2D(uUnderwater, sampleUv).rgb;
-
-    vec2 distortedPixel = vec2(
-      sampleUv.x * uResolution.x,
-      (1.0 - sampleUv.y) * uResolution.y
-    );
 
     color *= uColorTint;
 
-    if (uShowCurrentEffect > 0.5) {
-      vec2 largeWavePixel = directionalWavePixel(
-        distortedPixel,
-        uResolution,
-        uLargeCurrentTime
-      );
-      vec2 warpedPixel = warpWater(largeWavePixel);
-      vec2 secondaryLargeWavePixel = directionalWavePixel(
-        distortedPixel,
-        uResolution,
-        uSecondaryLargeCurrentTime
-      );
-      vec2 detailWavePixel = directionalWavePixel(
-        distortedPixel,
-        uResolution,
-        uDetailCurrentTime
-      );
-      vec2 secondaryLargePixel =
-        warpedPixel + secondaryLargeWavePixel - largeWavePixel;
-      vec2 detailPixel = warpedPixel + detailWavePixel - largeWavePixel;
+    float invClarity = 1.0 - uClarity;
+    float largeWeight = uLargeCurrentOpacity * invClarity;
+    float secondaryWeight = uSecondaryLargeCurrentOpacity * invClarity;
+    float detailWeight = uDetailCurrentOpacity * invClarity;
 
-      float largeBorder = cellularBorderDistance(
-        warpedPixel / max(uLargeCellSize, 0.001)
-      );
-      float largeWidthNoise = valueNoise(warpedPixel * 0.018 + vec2(3.7, 11.2));
-      float largeVein = 1.0 - smoothstep(
-        0.032 + largeWidthNoise * 0.010,
-        0.125 + largeWidthNoise * 0.022,
-        largeBorder
-      );
-      float largeCore = 1.0 - smoothstep(0.010, 0.052, largeBorder);
+    if (
+      uShowCurrentEffect > 0.5
+      && (largeWeight > 0.0001 || secondaryWeight > 0.0001 || detailWeight > 0.0001)
+    ) {
+      vec2 distortedUv = vec2(sampleUv.x, 1.0 - sampleUv.y);
+      vec2 distortedPixel = distortedUv * uResolution;
+      float aspect = uResolution.x * invResolution.y;
+      vec2 centered = (distortedUv - 0.5) * vec2(aspect, 1.0);
+      vec3 basePhase = vec3(
+        dot(centered, uWaveDirectionA),
+        dot(centered, uWaveDirectionB),
+        dot(centered, uWaveDirectionC)
+      ) * uWaveFrequency;
+      float waveScale = uCurrentAmplitude * uResolution.y;
 
-      float secondaryLargeBorder = cellularBorderDistance(
-        secondaryLargePixel / max(uSecondaryLargeCellSize, 0.001)
-        + vec2(5.2, 8.4)
+      vec2 largeOffset = directionalWaveOffset(
+        basePhase,
+        uLargeCurrentTime,
+        waveScale
       );
-      float secondaryLargeWidthNoise = valueNoise(
-        secondaryLargePixel * 0.015 + vec2(17.6, -6.8)
-      );
-      float secondaryLargeVein = 1.0 - smoothstep(
-        0.032 + secondaryLargeWidthNoise * 0.010,
-        0.125 + secondaryLargeWidthNoise * 0.022,
-        secondaryLargeBorder
-      );
-      float secondaryLargeCore =
-        1.0 - smoothstep(0.010, 0.052, secondaryLargeBorder);
+      vec2 warpedPixel = warpWater(distortedPixel + largeOffset);
 
-      float detailBorder = cellularBorderDistance(
-        detailPixel / max(uDetailCellSize, 0.001) + vec2(9.6, 4.3)
-      );
-      float detailRegion = smoothstep(
-        0.48,
-        0.75,
-        valueNoise(detailPixel * 0.008 + vec2(-5.1, 17.8))
-      );
-      float detailVein =
-        (1.0 - smoothstep(0.030, 0.105, detailBorder)) * detailRegion;
-      float detailCore =
-        (1.0 - smoothstep(0.008, 0.043, detailBorder)) * detailRegion;
+      if (largeWeight > 0.0001) {
+        float largeBorder = cellularBorderDistance(
+          warpedPixel / max(uLargeCellSize, 0.001)
+        );
+        float largeWidthNoise = valueNoise(warpedPixel * 0.018 + vec2(3.7, 11.2));
+        float largeVein = 1.0 - smoothstep(
+          0.032 + largeWidthNoise * 0.010,
+          0.125 + largeWidthNoise * 0.022,
+          largeBorder
+        );
+        float largeCore = 1.0 - smoothstep(0.010, 0.052, largeBorder);
+        color +=
+          (largeVein * uLargeCurrentColor + largeCore * uLargeCurrentCoreColor)
+          * largeWeight;
+      }
 
-      color +=
-        (largeVein * uLargeCurrentColor + largeCore * uLargeCurrentCoreColor)
-        * uLargeCurrentOpacity * (1.0 - uClarity);
-      color +=
-        (
-          secondaryLargeVein * uSecondaryLargeCurrentColor
-          + secondaryLargeCore * uSecondaryLargeCurrentCoreColor
-        ) * uSecondaryLargeCurrentOpacity * (1.0 - uClarity);
-      color +=
-        (detailVein * uDetailCurrentColor + detailCore * uDetailCurrentCoreColor)
-        * uDetailCurrentOpacity * (1.0 - uClarity);
+      if (secondaryWeight > 0.0001) {
+        vec2 secondaryLargePixel =
+          warpedPixel
+          + directionalWaveOffset(basePhase, uSecondaryLargeCurrentTime, waveScale)
+          - largeOffset;
+        float secondaryLargeBorder = cellularBorderDistance(
+          secondaryLargePixel / max(uSecondaryLargeCellSize, 0.001)
+          + vec2(5.2, 8.4)
+        );
+        float secondaryLargeWidthNoise = valueNoise(
+          secondaryLargePixel * 0.015 + vec2(17.6, -6.8)
+        );
+        float secondaryLargeVein = 1.0 - smoothstep(
+          0.032 + secondaryLargeWidthNoise * 0.010,
+          0.125 + secondaryLargeWidthNoise * 0.022,
+          secondaryLargeBorder
+        );
+        float secondaryLargeCore =
+          1.0 - smoothstep(0.010, 0.052, secondaryLargeBorder);
+        color +=
+          (
+            secondaryLargeVein * uSecondaryLargeCurrentColor
+            + secondaryLargeCore * uSecondaryLargeCurrentCoreColor
+          ) * secondaryWeight;
+      }
+
+      if (detailWeight > 0.0001) {
+        vec2 detailPixel =
+          warpedPixel
+          + directionalWaveOffset(basePhase, uDetailCurrentTime, waveScale)
+          - largeOffset;
+        float detailRegion = smoothstep(
+          0.48,
+          0.75,
+          valueNoise(detailPixel * 0.008 + vec2(-5.1, 17.8))
+        );
+        if (detailRegion > 0.0) {
+          float detailBorder = cellularBorderDistance(
+            detailPixel / max(uDetailCellSize, 0.001) + vec2(9.6, 4.3)
+          );
+          float detailVein =
+            (1.0 - smoothstep(0.030, 0.105, detailBorder)) * detailRegion;
+          float detailCore =
+            (1.0 - smoothstep(0.008, 0.043, detailBorder)) * detailRegion;
+          color +=
+            (detailVein * uDetailCurrentColor + detailCore * uDetailCurrentCoreColor)
+            * detailWeight;
+        }
+      }
     }
 
     gl_FragColor = vec4(color, 1.0);
@@ -390,14 +370,7 @@ export class WaterSurfacePass {
     { length: MAX_RIPPLES },
     () => new THREE.Vector4(),
   );
-  private readonly ripplePhysics = Array.from(
-    { length: MAX_RIPPLE_TYPES },
-    () => new THREE.Vector4(1, 0, 0, 0),
-  );
-  private readonly rippleCurves = Array.from(
-    { length: MAX_RIPPLE_TYPES },
-    () => new THREE.Vector4(1, 0, 0, 0),
-  );
+  private readonly rippleSharpness = new Float32Array(MAX_RIPPLES);
   private readonly currentAppearance = waterAppearanceFromConfig();
   private targetAppearance = waterAppearanceFromConfig();
   private readonly currentTimes: Record<CurrentLayerName, number> = {
@@ -419,8 +392,7 @@ export class WaterSurfacePass {
         uTime: { value: 0 },
         uRippleCount: { value: 0 },
         uRipples: { value: this.rippleData },
-        uRipplePhysics: { value: this.ripplePhysics },
-        uRippleCurves: { value: this.rippleCurves },
+        uRippleSharpness: { value: this.rippleSharpness },
         uColorTint: { value: new THREE.Color() },
         uClarity: { value: WATER.clarity },
         uShowCurrentEffect: { value: 0 },
@@ -467,113 +439,81 @@ export class WaterSurfacePass {
 
   public update(school: School, time: number): void {
     this.updateCurrentAppearance(time);
-    for (let index = 0; index < MAX_RIPPLE_TYPES; index += 1) {
-      this.ripplePhysics[index].set(1, 0, 0, 0);
-      this.rippleCurves[index].set(1, 0, 0, 0);
-    }
-    for (
-      let index = 0;
-      index < Math.min(RIPPLE_TYPE_ORDER.length, MAX_RIPPLE_TYPES);
-      index += 1
-    ) {
-      const profile = RIPPLES.types[RIPPLE_TYPE_ORDER[index]];
-      this.ripplePhysics[index].set(
-        Math.max(profile.lifetime, 0.001),
-        profile.startRadius,
-        profile.expansionSpeed,
-        profile.distortion,
-      );
-      this.rippleCurves[index].set(
-        profile.bandSharpness,
-        profile.fadeStart,
-        profile.strengthDecay,
-        0,
-      );
-    }
 
     let activeCount = 0;
-    for (const ripple of school.ripples.instances) {
-      if (
-        !ripple.alive ||
-        ripple.age < 0 ||
-        activeCount >= MAX_RIPPLES
-      ) {
+    const ripples = school.ripples.instances;
+    for (let i = 0; i < ripples.length; i += 1) {
+      const ripple = ripples[i];
+      if (!ripple.alive || ripple.age < 0 || activeCount >= MAX_RIPPLES) {
         continue;
       }
-      const typeIndex = RIPPLE_TYPE_ORDER.indexOf(ripple.type);
-      if (typeIndex < 0 || typeIndex >= MAX_RIPPLE_TYPES) continue;
-      const encodedTypeAndStrength =
-        typeIndex * 2 + Math.min(1.999, Math.max(0, ripple.strength));
-      this.rippleData[activeCount].set(
-        ripple.center.x,
-        ripple.center.y,
-        ripple.age,
-        encodedTypeAndStrength,
-      );
-      activeCount += 1;
+      const profile = RIPPLES.types[ripple.type];
+      if (!profile) continue;
+      if (
+        packWaterRippleUniform(
+          this.rippleData[activeCount],
+          this.rippleSharpness,
+          activeCount,
+          ripple.center.x,
+          ripple.center.y,
+          ripple.age,
+          ripple.strength,
+          profile,
+        )
+      ) {
+        activeCount += 1;
+      }
     }
-    this.material.uniforms.uTime.value = time;
-    this.material.uniforms.uRippleCount.value = activeCount;
-    this.material.uniforms.uColorTint.value.copy(
-      this.currentAppearance.colorTint,
-    );
-    this.material.uniforms.uClarity.value = this.currentAppearance.clarity;
-    this.material.uniforms.uShowCurrentEffect.value = WATER.showCurrentEffect ? 1 : 0;
-    this.material.uniforms.uLargeCellSize.value =
-      this.currentAppearance.largeCellSize;
-    this.material.uniforms.uLargeCurrentOpacity.value =
-      this.currentAppearance.largeCurrentOpacity;
-    this.material.uniforms.uSecondaryLargeCellSize.value =
+    const uniforms = this.material.uniforms;
+    uniforms.uTime.value = time;
+    uniforms.uRippleCount.value = activeCount;
+    uniforms.uColorTint.value.copy(this.currentAppearance.colorTint);
+    uniforms.uClarity.value = this.currentAppearance.clarity;
+    uniforms.uShowCurrentEffect.value = WATER.showCurrentEffect ? 1 : 0;
+    uniforms.uLargeCellSize.value = this.currentAppearance.largeCellSize;
+    uniforms.uLargeCurrentOpacity.value = this.currentAppearance.largeCurrentOpacity;
+    uniforms.uSecondaryLargeCellSize.value =
       this.currentAppearance.secondaryLargeCellSize;
-    this.material.uniforms.uSecondaryLargeCurrentOpacity.value =
+    uniforms.uSecondaryLargeCurrentOpacity.value =
       this.currentAppearance.secondaryLargeCurrentOpacity;
-    this.material.uniforms.uDetailCellSize.value =
-      this.currentAppearance.detailCellSize;
-    this.material.uniforms.uDetailCurrentOpacity.value =
-      this.currentAppearance.detailCurrentOpacity;
-    this.material.uniforms.uLargeCurrentColor.value.copy(
-      this.currentAppearance.largeCurrentColor,
-    );
-    this.material.uniforms.uLargeCurrentCoreColor.value.copy(
+    uniforms.uDetailCellSize.value = this.currentAppearance.detailCellSize;
+    uniforms.uDetailCurrentOpacity.value = this.currentAppearance.detailCurrentOpacity;
+    uniforms.uLargeCurrentColor.value.copy(this.currentAppearance.largeCurrentColor);
+    uniforms.uLargeCurrentCoreColor.value.copy(
       this.currentAppearance.largeCurrentCoreColor,
     );
-    this.material.uniforms.uSecondaryLargeCurrentColor.value.copy(
+    uniforms.uSecondaryLargeCurrentColor.value.copy(
       this.currentAppearance.secondaryLargeCurrentColor,
     );
-    this.material.uniforms.uSecondaryLargeCurrentCoreColor.value.copy(
+    uniforms.uSecondaryLargeCurrentCoreColor.value.copy(
       this.currentAppearance.secondaryLargeCurrentCoreColor,
     );
-    this.material.uniforms.uDetailCurrentColor.value.copy(
-      this.currentAppearance.detailCurrentColor,
-    );
-    this.material.uniforms.uDetailCurrentCoreColor.value.copy(
+    uniforms.uDetailCurrentColor.value.copy(this.currentAppearance.detailCurrentColor);
+    uniforms.uDetailCurrentCoreColor.value.copy(
       this.currentAppearance.detailCurrentCoreColor,
     );
-    const [waveA, waveB, waveC] = WATER.currentDistortion.waves;
-    this.material.uniforms.uCurrentAmplitude.value =
-      WATER.currentDistortion.amplitude;
-    this.material.uniforms.uWaveDirectionA.value.set(...waveA.direction);
-    this.material.uniforms.uWaveDirectionB.value.set(...waveB.direction);
-    this.material.uniforms.uWaveDirectionC.value.set(...waveC.direction);
-    this.material.uniforms.uWaveFrequency.value.set(
+    const waves = WATER.currentDistortion.waves;
+    const waveA = waves[0];
+    const waveB = waves[1];
+    const waveC = waves[2];
+    uniforms.uCurrentAmplitude.value = WATER.currentDistortion.amplitude;
+    uniforms.uWaveDirectionA.value.set(waveA.direction[0], waveA.direction[1]);
+    uniforms.uWaveDirectionB.value.set(waveB.direction[0], waveB.direction[1]);
+    uniforms.uWaveDirectionC.value.set(waveC.direction[0], waveC.direction[1]);
+    uniforms.uWaveFrequency.value.set(
       waveA.frequency,
       waveB.frequency,
       waveC.frequency,
     );
-    this.material.uniforms.uWaveSpeed.value.set(
-      waveA.speed,
-      waveB.speed,
-      waveC.speed,
-    );
-    this.material.uniforms.uWaveStrength.value.set(
+    uniforms.uWaveSpeed.value.set(waveA.speed, waveB.speed, waveC.speed);
+    uniforms.uWaveStrength.value.set(
       waveA.strength,
       waveB.strength,
       waveC.strength,
     );
-    this.material.uniforms.uLargeCurrentTime.value = this.currentTimes.large;
-    this.material.uniforms.uSecondaryLargeCurrentTime.value =
-      this.currentTimes.secondaryLarge;
-    this.material.uniforms.uDetailCurrentTime.value = this.currentTimes.detail;
+    uniforms.uLargeCurrentTime.value = this.currentTimes.large;
+    uniforms.uSecondaryLargeCurrentTime.value = this.currentTimes.secondaryLarge;
+    uniforms.uDetailCurrentTime.value = this.currentTimes.detail;
   }
 
   private updateCurrentAppearance(time: number): void {

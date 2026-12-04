@@ -67,19 +67,15 @@ const clockFragmentShader = /* glsl */ `
     );
 
     // 2. Interactive ripple wave deformation from passing koi ripples
+    // xy = center, z = precomputed radius, w = precomputed amplitude * 0.0025
     vec2 rippleOffset = vec2(0.0);
     for (int i = 0; i < MAX_CLOCK_RIPPLES; i++) {
       if (i >= uRippleCount) break;
-      vec4 rip = uRipples[i]; // xy = center, z = age, w = strength
-      float age = rip.z;
-      float strength = rip.w;
-      float radius = 12.0 + age * 88.0;
+      vec4 rip = uRipples[i];
       vec2 delta = vWorldPos - rip.xy;
       float dist = length(delta);
-      float signedDist = dist - radius;
-      float waveBand = exp(-abs(signedDist) * 0.20) * clamp(1.0 - age / 3.0, 0.0, 1.0) * strength;
-      vec2 radialDir = delta / max(dist, 0.001);
-      rippleOffset += radialDir * waveBand * 0.0025;
+      float waveBand = exp(-abs(dist - rip.z) * 0.20) * rip.w;
+      rippleOffset += (delta / max(dist, 0.001)) * waveBand;
     }
 
     // 3. Micro-ripple dispersion radiating from center upon clock tick (Idea 5)
@@ -87,40 +83,43 @@ const clockFragmentShader = /* glsl */ `
       vec2 tickDelta = vWorldPos - uClockPos;
       float tickDist = length(tickDelta);
       float tickRadius = 8.0 + uTickAge * 72.0;
-      float tickDiff = (tickDist - tickRadius) / 10.0;
-      float tickWave = exp(-(tickDiff * tickDiff)) * (1.0 - uTickAge / 1.4);
-      vec2 tickDir = tickDelta / max(tickDist, 0.1);
-      rippleOffset += tickDir * tickWave * 0.0022;
+      float tickDiff = (tickDist - tickRadius) * 0.1;
+      float tickWave = exp(-(tickDiff * tickDiff)) * (1.0 - uTickAge * (1.0 / 1.4));
+      rippleOffset += (tickDelta / max(tickDist, 0.1)) * (tickWave * 0.0022);
     }
 
     vec2 baseUv = clamp(vUv + flowOffset + rippleOffset, vec2(0.002), vec2(0.998));
 
-    // 4. Apple Liquid Glass: Surface Normal & Edge Specular Bevel
-    float du = 1.0 / 1024.0;
-    float dv = 1.0 / 512.0;
-    float aR = texture2D(uTexture, baseUv + vec2(du * 3.0, 0.0)).a;
-    float aL = texture2D(uTexture, baseUv - vec2(du * 3.0, 0.0)).a;
-    float aU = texture2D(uTexture, baseUv + vec2(0.0, dv * 3.0)).a;
-    float aD = texture2D(uTexture, baseUv - vec2(0.0, dv * 3.0)).a;
-    vec2 edgeNormal = vec2(aR - aL, aU - aD);
-    float edgeDist = length(edgeNormal);
-
+    // Early discard on transparent glyph pixels before sampling 4 edge neighbors.
     vec4 texColor = texture2D(uTexture, baseUv);
     if (texColor.a <= 0.005) {
       discard;
     }
 
+    // 4. Apple Liquid Glass: Surface Normal & Edge Specular Bevel
+    const float du = 3.0 / 1024.0;
+    const float dv = 3.0 / 512.0;
+    float aR = texture2D(uTexture, baseUv + vec2(du, 0.0)).a;
+    float aL = texture2D(uTexture, baseUv - vec2(du, 0.0)).a;
+    float aU = texture2D(uTexture, baseUv + vec2(0.0, dv)).a;
+    float aD = texture2D(uTexture, baseUv - vec2(0.0, dv)).a;
+    vec2 edgeNormal = vec2(aR - aL, aU - aD);
+    float edgeDist = length(edgeNormal);
+
     // 5. Dynamic traveling caustic light ribbon network
     float c1 = sin(vWorldPos.x * 0.075 + vWorldPos.y * 0.048 + uTime * 2.10);
     float c2 = cos(vWorldPos.x * 0.058 - vWorldPos.y * 0.065 - uTime * 1.75);
     float c3 = sin((vWorldPos.x + vWorldPos.y) * 0.110 - uTime * 2.50);
-    float causticIntensity = pow(clamp(0.5 + 0.5 * (c1 * c2 + c3), 0.0, 1.0), 3.0);
+    float causticBase = clamp(0.5 + 0.5 * (c1 * c2 + c3), 0.0, 1.0);
+    float causticIntensity = causticBase * causticBase * causticBase;
 
     // 6. Apple Liquid Glass Bevel & Specular Highlights
     // Curved liquid glass cross-section: light from top-left casts crisp specular gleam on bevel rim
-    vec2 lightDir = normalize(vec2(-0.45, -0.80));
-    vec2 normDir = edgeDist > 0.005 ? normalize(edgeNormal) : vec2(0.0);
-    float rimLight = clamp(dot(normDir, -lightDir), 0.0, 1.0);
+    // Precomputed -normalize(vec2(-0.45, -0.80))
+    const vec2 NEG_LIGHT_DIR = vec2(0.49026124, 0.87157554);
+    float rimLight = edgeDist > 0.005
+      ? clamp(dot(edgeNormal / edgeDist, NEG_LIGHT_DIR), 0.0, 1.0)
+      : 0.0;
     float specularRim = pow(rimLight, 2.5) * smoothstep(0.10, 0.50, edgeDist);
     float edgeGleam = smoothstep(0.15, 0.60, edgeDist) * 0.35;
 
@@ -250,7 +249,15 @@ export class PondClock {
   private readonly material: THREE.ShaderMaterial;
   private readonly ripplesUniform: THREE.Vector4[];
 
-  private lastRenderedKey = "";
+  private needsRedraw = true;
+  private lastRenderedYear = -1;
+  private lastRenderedMonth = -1;
+  private lastRenderedDate = -1;
+  private lastRenderedHours = -1;
+  private lastRenderedMinutes = -1;
+  private lastRenderedSec = -1;
+  private lastRenderedFormat: ClockFormat | null = null;
+  private lastRenderedShowSeconds: boolean | null = null;
   private lastWeatherId: WeatherPresetId | null = null;
   private lastSecond = -1;
   private lastTickTime = -999;
@@ -364,7 +371,7 @@ export class PondClock {
   }
 
   public forceRedraw(): void {
-    this.lastRenderedKey = "";
+    this.needsRedraw = true;
   }
 
   public update(
@@ -401,35 +408,62 @@ export class PondClock {
     const tickAge = time >= this.lastTickTime ? time - this.lastTickTime : 999;
     this.material.uniforms.uTickAge.value = tickAge;
 
-    // Synchronize active water ripple wave packets
+    // Synchronize active water ripple wave packets (precompute radius & decay on CPU)
     if (ripples && ripples.instances) {
       let activeCount = 0;
-      for (let i = 0; i < ripples.instances.length; i++) {
-        const rip = ripples.instances[i];
-        if (rip.alive && rip.age >= 0 && activeCount < MAX_CLOCK_RIPPLES) {
-          this.ripplesUniform[activeCount].set(
-            rip.center.x,
-            rip.center.y,
-            rip.age,
-            rip.strength,
-          );
-          activeCount++;
-        }
+      const list = ripples.instances;
+      for (let i = 0; i < list.length; i++) {
+        const rip = list[i];
+        if (!rip.alive || rip.age < 0 || activeCount >= MAX_CLOCK_RIPPLES) continue;
+        const life = 1 - rip.age / 3.0;
+        if (life <= 0) continue;
+        const amp = (life > 1 ? 1 : life) * rip.strength * 0.0025;
+        if (amp <= 1e-6) continue;
+        this.ripplesUniform[activeCount].set(
+          rip.center.x,
+          rip.center.y,
+          12.0 + rip.age * 88.0,
+          amp,
+        );
+        activeCount++;
       }
       this.material.uniforms.uRippleCount.value = activeCount;
     } else {
       this.material.uniforms.uRippleCount.value = 0;
     }
 
-    // Cache key to minimize canvas redraws (redraws once per second or minute)
-    const timeSec = this.options.showSeconds ? now.getSeconds() : 0;
-    const cacheKey = `${now.toDateString()}:${now.getHours()}:${now.getMinutes()}:${timeSec}:${weather}:${this.options.format}:${this.options.showSeconds}`;
+    // Numeric cache check to avoid per-frame Date.toDateString() and string allocations
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    const date = now.getDate();
+    const hours = now.getHours();
+    const minutes = now.getMinutes();
+    const timeSec = this.options.showSeconds ? currentSec : 0;
 
-    if (cacheKey === this.lastRenderedKey && weather === this.lastWeatherId) {
+    if (
+      !this.needsRedraw &&
+      year === this.lastRenderedYear &&
+      month === this.lastRenderedMonth &&
+      date === this.lastRenderedDate &&
+      hours === this.lastRenderedHours &&
+      minutes === this.lastRenderedMinutes &&
+      timeSec === this.lastRenderedSec &&
+      weather === this.lastWeatherId &&
+      this.options.format === this.lastRenderedFormat &&
+      this.options.showSeconds === this.lastRenderedShowSeconds
+    ) {
       return;
     }
 
-    this.lastRenderedKey = cacheKey;
+    this.needsRedraw = false;
+    this.lastRenderedYear = year;
+    this.lastRenderedMonth = month;
+    this.lastRenderedDate = date;
+    this.lastRenderedHours = hours;
+    this.lastRenderedMinutes = minutes;
+    this.lastRenderedSec = timeSec;
+    this.lastRenderedFormat = this.options.format;
+    this.lastRenderedShowSeconds = this.options.showSeconds;
     this.lastWeatherId = weather;
     this.material.uniforms.uCausticColor.value.copy(getCausticColorForWeather(weather));
     this.renderCanvas(now, weather);

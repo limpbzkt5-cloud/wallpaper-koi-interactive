@@ -14,6 +14,7 @@ export class SurfaceGeometryBatch {
   private readonly colors?: Float32Array;
   private readonly colorAttribute?: THREE.BufferAttribute;
   private cursor = 0;
+  private lastCommittedCursor = -1;
 
   public constructor(
     private readonly geometry: THREE.BufferGeometry,
@@ -42,9 +43,13 @@ export class SurfaceGeometryBatch {
   }
 
   public point(point: SurfacePoint, color: THREE.Color = DEFAULT_COLOR): void {
+    this.pointDirect(point.x, point.y, color);
+  }
+
+  public pointDirect(x: number, y: number, color: THREE.Color = DEFAULT_COLOR): void {
     if (this.cursor + 3 > this.positions.length) return;
-    this.positions[this.cursor] = point.x;
-    this.positions[this.cursor + 1] = point.y;
+    this.positions[this.cursor] = x;
+    this.positions[this.cursor + 1] = y;
     this.positions[this.cursor + 2] = 0;
     if (this.colors) {
       this.colors[this.cursor] = color.r;
@@ -54,15 +59,62 @@ export class SurfaceGeometryBatch {
     this.cursor += 3;
   }
 
+  public triangleDirect(
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    cx: number,
+    cy: number,
+    color: THREE.Color = DEFAULT_COLOR,
+  ): void {
+    this.pointDirect(ax, ay, color);
+    this.pointDirect(bx, by, color);
+    this.pointDirect(cx, cy, color);
+  }
+
+  public lineDirect(
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    color: THREE.Color = DEFAULT_COLOR,
+  ): void {
+    this.pointDirect(ax, ay, color);
+    this.pointDirect(bx, by, color);
+  }
+
+  public circleDirect(
+    cx: number,
+    cy: number,
+    radius: number,
+    color: THREE.Color = DEFAULT_COLOR,
+    segments = 8,
+  ): void {
+    const step = (Math.PI * 2) / segments;
+    let prevX = cx + radius;
+    let prevY = cy;
+    for (let index = 1; index <= segments; index += 1) {
+      const angle = index * step;
+      const nextX = cx + Math.cos(angle) * radius;
+      const nextY = cy + Math.sin(angle) * radius;
+      this.pointDirect(cx, cy, color);
+      this.pointDirect(prevX, prevY, color);
+      this.pointDirect(nextX, nextY, color);
+      prevX = nextX;
+      prevY = nextY;
+    }
+  }
+
   public triangle(
     a: SurfacePoint,
     b: SurfacePoint,
     c: SurfacePoint,
     color: THREE.Color = DEFAULT_COLOR,
   ): void {
-    this.point(a, color);
-    this.point(b, color);
-    this.point(c, color);
+    this.pointDirect(a.x, a.y, color);
+    this.pointDirect(b.x, b.y, color);
+    this.pointDirect(c.x, c.y, color);
   }
 
   public line(
@@ -70,8 +122,8 @@ export class SurfaceGeometryBatch {
     b: SurfacePoint,
     color: THREE.Color = DEFAULT_COLOR,
   ): void {
-    this.point(a, color);
-    this.point(b, color);
+    this.pointDirect(a.x, a.y, color);
+    this.pointDirect(b.x, b.y, color);
   }
 
   public circle(
@@ -80,26 +132,14 @@ export class SurfaceGeometryBatch {
     color: THREE.Color = DEFAULT_COLOR,
     segments = 8,
   ): void {
-    for (let index = 0; index < segments; index += 1) {
-      const angleA = (index / segments) * Math.PI * 2;
-      const angleB = ((index + 1) / segments) * Math.PI * 2;
-      this.triangle(
-        center,
-        {
-          x: center.x + Math.cos(angleA) * radius,
-          y: center.y + Math.sin(angleA) * radius,
-        },
-        {
-          x: center.x + Math.cos(angleB) * radius,
-          y: center.y + Math.sin(angleB) * radius,
-        },
-        color,
-      );
-    }
+    this.circleDirect(center.x, center.y, radius, color, segments);
   }
 
   public commit(): void {
     this.geometry.setDrawRange(0, this.cursor / 3);
+    if (this.cursor === 0 && this.lastCommittedCursor === 0) return;
+    this.lastCommittedCursor = this.cursor;
+    if (this.cursor === 0) return;
     this.positionAttribute.clearUpdateRanges();
     this.positionAttribute.addUpdateRange(0, this.cursor);
     this.positionAttribute.needsUpdate = true;

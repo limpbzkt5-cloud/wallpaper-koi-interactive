@@ -39,6 +39,7 @@ export class RippleSystem {
   );
 
   private readonly random = new XorShift32(0x7a11fa11);
+  private readonly rainPoint: Vec2 = vec();
   private rainIntensity = 0;
   private rainCountdown = 0;
 
@@ -52,7 +53,8 @@ export class RippleSystem {
     for (let index = 0; index < rippleCount; index += 1) {
       const ripple = this.allocate(type);
       if (!ripple) break;
-      ripple.center = { ...point };
+      ripple.center.x = point.x;
+      ripple.center.y = point.y;
       ripple.age = -index * profile.intervalSeconds;
       ripple.strength =
         profile.initialStrength * Math.pow(profile.strengthFalloff, index);
@@ -83,16 +85,15 @@ export class RippleSystem {
       this.rainCountdown <= 0
       && emitted < rainEmitter.maximumDropsPerFrame
     ) {
-      this.trigger("rain", {
-        x: this.random.range(
-          rainEmitter.edgeMargin,
-          CANVAS_WIDTH - rainEmitter.edgeMargin,
-        ),
-        y: this.random.range(
-          rainEmitter.edgeMargin,
-          CANVAS_HEIGHT - rainEmitter.edgeMargin,
-        ),
-      });
+      this.rainPoint.x = this.random.range(
+        rainEmitter.edgeMargin,
+        CANVAS_WIDTH - rainEmitter.edgeMargin,
+      );
+      this.rainPoint.y = this.random.range(
+        rainEmitter.edgeMargin,
+        CANVAS_HEIGHT - rainEmitter.edgeMargin,
+      );
+      this.trigger("rain", this.rainPoint);
       const averageInterval = 1 / Math.max(rainEmitter.dropsPerSecond, 0.1);
       const variation = Math.max(0, rainEmitter.frequencyVariation);
       const intervalMultiplier = this.random.range(

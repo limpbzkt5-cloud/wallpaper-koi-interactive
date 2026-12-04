@@ -20,8 +20,7 @@ const fragmentShader = /* glsl */ `
 
   uniform sampler2D uScene;
   uniform float uTime;
-  uniform vec3 uTint;
-  uniform float uBrightness;
+  uniform vec3 uTintBrightness;
   uniform float uContrast;
   uniform float uSaturation;
   uniform float uVignette;
@@ -34,25 +33,31 @@ const fragmentShader = /* glsl */ `
   void main() {
     vec3 color = texture2D(uScene, vUv).rgb;
 
-    float cloudWave =
-      sin(vUv.x * 5.2 + vUv.y * 2.1 + uTime * 0.035)
-      + sin(vUv.x * 2.3 - vUv.y * 4.7 - uTime * 0.022)
-      + sin((vUv.x + vUv.y) * 8.1 + uTime * 0.016);
-    cloudWave = cloudWave / 6.0 + 0.5;
-    color *= 1.0 - uCloudStrength * (0.055 + cloudWave * 0.075);
+    if (uCloudStrength > 0.0001) {
+      float cloudWave =
+        sin(vUv.x * 5.2 + vUv.y * 2.1 + uTime * 0.035)
+        + sin(vUv.x * 2.3 - vUv.y * 4.7 - uTime * 0.022)
+        + sin((vUv.x + vUv.y) * 8.1 + uTime * 0.016);
+      cloudWave = cloudWave * (1.0 / 6.0) + 0.5;
+      color *= 1.0 - uCloudStrength * (0.055 + cloudWave * 0.075);
+    }
 
-    color *= uTint * uBrightness;
+    color *= uTintBrightness;
     float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
     color = mix(vec3(luminance), color, uSaturation);
     color = (color - 0.5) * uContrast + 0.5;
 
     vec2 centered = vUv - 0.5;
-    float directionalLight = dot(centered, normalize(uLightDirection)) + 0.5;
-    directionalLight = smoothstep(0.05, 0.95, directionalLight);
-    color += uLightColor * directionalLight * uLightStrength;
+    if (uLightStrength > 0.0001) {
+      float directionalLight = dot(centered, uLightDirection) + 0.5;
+      directionalLight = smoothstep(0.05, 0.95, directionalLight);
+      color += uLightColor * (directionalLight * uLightStrength);
+    }
 
-    float edge = smoothstep(0.36, 0.76, length(centered * vec2(1.0, 1.3)));
-    color *= 1.0 - edge * uVignette;
+    if (uVignette > 0.0001) {
+      float edge = smoothstep(0.36, 0.76, length(centered * vec2(1.0, 1.3)));
+      color *= 1.0 - edge * uVignette;
+    }
     gl_FragColor = vec4(max(color, vec3(0.0)), 1.0);
   }
 `;
@@ -100,22 +105,24 @@ export class WeatherPass {
     getWeatherPreset(DEFAULT_WEATHER_PRESET_ID),
   );
   private target = stateFromPreset(getWeatherPreset(DEFAULT_WEATHER_PRESET_ID));
+  private readonly tintBrightness = new THREE.Color();
+  private readonly normalizedLightDirection = new THREE.Vector2();
   private previousTime = -1;
 
   public constructor(sceneTexture: THREE.Texture) {
+    this.syncDerivedUniforms();
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         uScene: { value: sceneTexture },
         uTime: { value: 0 },
-        uTint: { value: this.current.tint },
-        uBrightness: { value: this.current.brightness },
+        uTintBrightness: { value: this.tintBrightness },
         uContrast: { value: this.current.contrast },
         uSaturation: { value: this.current.saturation },
         uVignette: { value: this.current.vignette },
         uCloudStrength: { value: this.current.cloudStrength },
         uLightColor: { value: this.current.lightColor },
         uLightStrength: { value: this.current.lightStrength },
-        uLightDirection: { value: this.current.lightDirection },
+        uLightDirection: { value: this.normalizedLightDirection },
       },
       vertexShader,
       fragmentShader,
@@ -125,6 +132,23 @@ export class WeatherPass {
     });
     this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
     this.mesh.frustumCulled = false;
+  }
+
+  private syncDerivedUniforms(): void {
+    const b = this.current.brightness;
+    this.tintBrightness.setRGB(
+      this.current.tint.r * b,
+      this.current.tint.g * b,
+      this.current.tint.b * b,
+    );
+    const lx = this.current.lightDirection.x;
+    const ly = this.current.lightDirection.y;
+    const len = Math.sqrt(lx * lx + ly * ly);
+    if (len > 1e-6) {
+      this.normalizedLightDirection.set(lx / len, ly / len);
+    } else {
+      this.normalizedLightDirection.set(0, 0);
+    }
   }
 
   public setPreset(id: WeatherPresetId): void {
@@ -144,14 +168,15 @@ export class WeatherPass {
       this.current[property] +=
         (this.target[property] - this.current[property]) * blend;
     }
+    this.syncDerivedUniforms();
 
-    this.material.uniforms.uTime.value = time;
-    this.material.uniforms.uBrightness.value = this.current.brightness;
-    this.material.uniforms.uContrast.value = this.current.contrast;
-    this.material.uniforms.uSaturation.value = this.current.saturation;
-    this.material.uniforms.uVignette.value = this.current.vignette;
-    this.material.uniforms.uCloudStrength.value = this.current.cloudStrength;
-    this.material.uniforms.uLightStrength.value = this.current.lightStrength;
+    const uniforms = this.material.uniforms;
+    uniforms.uTime.value = time;
+    uniforms.uContrast.value = this.current.contrast;
+    uniforms.uSaturation.value = this.current.saturation;
+    uniforms.uVignette.value = this.current.vignette;
+    uniforms.uCloudStrength.value = this.current.cloudStrength;
+    uniforms.uLightStrength.value = this.current.lightStrength;
   }
 
   public dispose(): void {

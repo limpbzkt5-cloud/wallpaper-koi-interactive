@@ -1,9 +1,12 @@
 import * as THREE from "three";
 import {
+  CANVAS,
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
   LOTUS,
   LOTUS_FLOWERS,
   LOTUS_LEAVES,
-  viewportPoint,
+  MAX_RIPPLES,
 } from "./config";
 
 interface Point {
@@ -195,6 +198,10 @@ export class LotusLeavesPass {
   // Per-frame scratch: animated center of each built leaf.
   private leafCenters: Point[] = [];
   private readonly leafDynamics: LeafDynamicState[] = [];
+  private readonly activeRippleX = new Float64Array(MAX_RIPPLES);
+  private readonly activeRippleY = new Float64Array(MAX_RIPPLES);
+  private readonly activeRippleRadius = new Float64Array(MAX_RIPPLES);
+  private readonly activeRippleStrength = new Float64Array(MAX_RIPPLES);
   private lastUpdateTime = -1;
 
   public constructor() {
@@ -284,26 +291,44 @@ export class LotusLeavesPass {
       ? ("instances" in ripples ? ripples.instances : ripples)
       : null;
 
-    for (const [leafIndex, mesh] of this.leaves.entries()) {
+    // Pre-filter and precompute per-ripple properties ONCE per frame instead of per leaf.
+    let activeRippleCount = 0;
+    if (rippleInstances && Array.isArray(rippleInstances)) {
+      for (let i = 0; i < rippleInstances.length && activeRippleCount < MAX_RIPPLES; i++) {
+        const rip = rippleInstances[i];
+        if (!rip || !rip.alive || rip.age < 0) continue;
+        const isTouch = rip.type === "touch";
+        const isMouth = rip.type === "mouth";
+        const lifetime = isTouch ? 2.2 : isMouth ? 0.9 : 1.25;
+        if (rip.age >= lifetime) continue;
+        const lifeRemaining = 1 - rip.age / lifetime;
+        const typeWeight = isTouch ? 1.0 : isMouth ? 0.35 : 0.15;
+        const ripStrength = rip.strength * lifeRemaining * typeWeight;
+        if (ripStrength <= 0.003) continue;
+        const startRadius = isTouch ? 4 : isMouth ? 1.2 : 0.8;
+        const expansionSpeed = isTouch ? 62 : isMouth ? 17 : 30;
+        this.activeRippleX[activeRippleCount] = rip.center.x;
+        this.activeRippleY[activeRippleCount] = rip.center.y;
+        this.activeRippleRadius[activeRippleCount] = startRadius + expansionSpeed * rip.age;
+        this.activeRippleStrength[activeRippleCount] = ripStrength;
+        activeRippleCount += 1;
+      }
+    }
+
+    const scaleX = CANVAS_WIDTH / CANVAS.width;
+    const scaleY = CANVAS_HEIGHT / CANVAS.height;
+    const waveBand = 24.0;
+    const invWaveBand = 1 / waveBand;
+
+    for (let leafIndex = 0; leafIndex < this.leaves.length; leafIndex += 1) {
+      const mesh = this.leaves[leafIndex];
       const visible = leafIndex < visibleLeafCount;
       mesh.group.visible = visible;
       mesh.shadowMesh.visible = visible;
       if (!visible) continue;
 
       const leaf = LOTUS_LEAVES[leafIndex];
-      const dyn = this.leafDynamics[leafIndex] ?? {
-        bob: 0,
-        bobVel: 0,
-        pitch: 0,
-        pitchVel: 0,
-        tilt: 0,
-        tiltVel: 0,
-        pushX: 0,
-        pushY: 0,
-        pushVelX: 0,
-        pushVelY: 0,
-        isDeformed: false,
-      };
+      const dyn = this.leafDynamics[leafIndex];
 
       let bobAcc = -kBob * dyn.bob - cBob * dyn.bobVel;
       let pitchAcc = -kPitch * dyn.pitch - cPitch * dyn.pitchVel;
@@ -311,70 +336,59 @@ export class LotusLeavesPass {
       let pushAccX = -kPush * dyn.pushX - cPush * dyn.pushVelX;
       let pushAccY = -kPush * dyn.pushY - cPush * dyn.pushVelY;
 
-      const placement = viewportPoint(leaf.x, leaf.y);
+      const placementX = leaf.x * scaleX;
+      const placementY = leaf.y * scaleY;
       const leafRadius = leaf.radius * LOTUS.radiusScale;
-      const currentCenterX = placement.x + dyn.pushX;
-      const currentCenterY = placement.y + dyn.pushY;
+      const currentCenterX = placementX + dyn.pushX;
+      const currentCenterY = placementY + dyn.pushY;
+      const reachPad = leafRadius + waveBand;
 
       let dominantDirX = 0;
       let dominantDirY = 0;
       let maxWaveStrength = 0;
 
-      if (rippleInstances && Array.isArray(rippleInstances)) {
-        for (let i = 0; i < rippleInstances.length; i++) {
-          const rip = rippleInstances[i];
-          if (!rip || !rip.alive || rip.age < 0) continue;
+      for (let i = 0; i < activeRippleCount; i += 1) {
+        const waveRadius = this.activeRippleRadius[i];
+        const dx = currentCenterX - this.activeRippleX[i];
+        const dy = currentCenterY - this.activeRippleY[i];
+        const maxReach = waveRadius + reachPad;
+        if (Math.abs(dx) >= maxReach || Math.abs(dy) >= maxReach) continue;
 
-          const startRadius = rip.type === "touch" ? 4 : rip.type === "mouth" ? 1.2 : 0.8;
-          const expansionSpeed = rip.type === "touch" ? 62 : rip.type === "mouth" ? 17 : 30;
-          const lifetime = rip.type === "touch" ? 2.2 : rip.type === "mouth" ? 0.9 : 1.25;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        // Check if ripple wavefront intersects the leaf disc
+        if (Math.abs(dist - waveRadius) < reachPad) {
+          const ripStrength = this.activeRippleStrength[i];
+          const safeDist = dist > 1.0 ? dist : 1.0;
+          const nx = dx / safeDist;
+          const ny = dy / safeDist;
 
-          const waveRadius = startRadius + expansionSpeed * rip.age;
-          const dx = currentCenterX - rip.center.x;
-          const dy = currentCenterY - rip.center.y;
-          const dist = Math.hypot(dx, dy);
-
-          const waveBand = 24.0;
-          // Check if ripple wavefront intersects the leaf disc
-          if (Math.abs(dist - waveRadius) < leafRadius + waveBand && rip.age < lifetime) {
-            const lifeRemaining = Math.max(0, 1 - rip.age / lifetime);
-            const typeWeight = rip.type === "touch" ? 1.0 : rip.type === "mouth" ? 0.35 : 0.15;
-            const ripStrength = rip.strength * lifeRemaining * typeWeight;
-
-            if (ripStrength > 0.003) {
-              const safeDist = Math.max(dist, 1.0);
-              const nx = dx / safeDist;
-              const ny = dy / safeDist;
-
-              if (ripStrength > maxWaveStrength) {
-                maxWaveStrength = ripStrength;
-                dominantDirX = nx;
-                dominantDirY = ny;
-              }
-
-              // Evaluate progressive traveling phase: Near edge (hit first) vs Far edge (hit second)
-              const nearDist = dist - leafRadius;
-              const farDist = dist + leafRadius;
-              const nearProximity = Math.exp(-Math.pow((nearDist - waveRadius) / waveBand, 2));
-              const farProximity = Math.exp(-Math.pow((farDist - waveRadius) / waveBand, 2));
-              const centerProximity = Math.exp(-Math.pow((dist - waveRadius) / waveBand, 2));
-
-              // Buoyant lift on wave crest
-              bobAcc += centerProximity * ripStrength * 22.0;
-
-              // Wave slope: near edge rises first, then far edge
-              const slope = nearProximity - farProximity;
-              pitchAcc += slope * ripStrength * 22.0;
-
-              // Wave glide: momentum carries the leaf along with the traveling wave front
-              pushAccX += nx * centerProximity * ripStrength * 36.0;
-              pushAccY += ny * centerProximity * ripStrength * 36.0;
-
-              // Natural gentle rotational sway
-              const torque = (nx * 0.7 - ny * 0.7) * centerProximity * ripStrength * 3.6;
-              tiltAcc += torque;
-            }
+          if (ripStrength > maxWaveStrength) {
+            maxWaveStrength = ripStrength;
+            dominantDirX = nx;
+            dominantDirY = ny;
           }
+
+          // Evaluate progressive traveling phase: Near edge (hit first) vs Far edge (hit second)
+          const uNear = (dist - leafRadius - waveRadius) * invWaveBand;
+          const uFar = (dist + leafRadius - waveRadius) * invWaveBand;
+          const uCenter = (dist - waveRadius) * invWaveBand;
+          const nearProximity = Math.exp(-(uNear * uNear));
+          const farProximity = Math.exp(-(uFar * uFar));
+          const centerProximity = Math.exp(-(uCenter * uCenter));
+          const centerForce = centerProximity * ripStrength;
+
+          // Buoyant lift on wave crest
+          bobAcc += centerForce * 22.0;
+
+          // Wave slope: near edge rises first, then far edge
+          pitchAcc += (nearProximity - farProximity) * ripStrength * 22.0;
+
+          // Wave glide: momentum carries the leaf along with the traveling wave front
+          pushAccX += nx * centerForce * 36.0;
+          pushAccY += ny * centerForce * 36.0;
+
+          // Natural gentle rotational sway
+          tiltAcc += (nx * 0.7 - ny * 0.7) * centerForce * 3.6;
         }
       }
 
@@ -405,9 +419,9 @@ export class LotusLeavesPass {
       }
 
       const baseCenterX =
-        placement.x + Math.sin(time * 0.12 + leaf.phase) * LOTUS.driftX;
+        placementX + Math.sin(time * 0.12 + leaf.phase) * LOTUS.driftX;
       const baseCenterY =
-        placement.y +
+        placementY +
         Math.cos(time * 0.15 + leaf.phase * 1.3) * LOTUS.driftY;
       const baseSway =
         Math.sin(time * 0.085 + leaf.phase) * LOTUS.rotationAmount;
@@ -444,7 +458,8 @@ export class LotusLeavesPass {
       mesh.shadowMesh.scale.setScalar(finalScale * 1.01);
     }
 
-    for (const [flowerIndex, mesh] of this.flowers.entries()) {
+    for (let flowerIndex = 0; flowerIndex < this.flowers.length; flowerIndex += 1) {
+      const mesh = this.flowers[flowerIndex];
       const flower = LOTUS_FLOWERS[flowerIndex];
       const leaf = LOTUS_LEAVES[flower.leafIndex];
       const visible =

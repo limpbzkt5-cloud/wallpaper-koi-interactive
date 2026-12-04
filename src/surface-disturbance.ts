@@ -151,6 +151,7 @@ export class SurfaceDisturbancePass {
   private readonly depthAttributes: THREE.InstancedBufferAttribute[];
   private readonly depthMaterial: THREE.ShaderMaterial;
   private readonly clearColor = new THREE.Color();
+  private targetCleared = false;
 
   public constructor() {
     this.texture = this.target.texture;
@@ -182,25 +183,33 @@ export class SurfaceDisturbancePass {
     time: number,
     previewFishIndex: number | null = null,
   ): void {
-    this.updateDepthInstances(school, previewFishIndex);
-    this.depthMaterial.uniforms.uTime.value = time;
-    this.depthMaterial.uniforms.uStrength.value = FISH.depth.localDistortion.strength;
-    this.depthMaterial.uniforms.uWaveFrequency.value =
-      FISH.depth.localDistortion.waveFrequency;
-    this.depthMaterial.uniforms.uWaveSpeed.value = FISH.depth.localDistortion.waveSpeed;
+    const count = this.updateDepthInstances(school, previewFishIndex);
+    if (count === 0 && this.targetCleared) return;
 
     renderer.getClearColor(this.clearColor);
     const clearAlpha = renderer.getClearAlpha();
     renderer.setRenderTarget(this.target);
     renderer.setClearColor(0x000000, 0);
     renderer.clear();
-    renderer.render(this.scene, this.camera);
+
+    if (count > 0) {
+      const uniforms = this.depthMaterial.uniforms;
+      uniforms.uTime.value = time;
+      uniforms.uStrength.value = FISH.depth.localDistortion.strength;
+      uniforms.uWaveFrequency.value = FISH.depth.localDistortion.waveFrequency;
+      uniforms.uWaveSpeed.value = FISH.depth.localDistortion.waveSpeed;
+      renderer.render(this.scene, this.camera);
+      this.targetCleared = false;
+    } else {
+      this.targetCleared = true;
+    }
     renderer.setClearColor(this.clearColor, clearAlpha);
   }
 
   public resize(width: number, height: number): void {
     this.target.setSize(Math.ceil(width * 0.5), Math.ceil(height * 0.5));
     this.depthMaterial.uniforms.uResolution.value.set(width, height);
+    this.targetCleared = false;
   }
 
   public dispose(): void {
@@ -209,7 +218,7 @@ export class SurfaceDisturbancePass {
     this.depthMaterial.dispose();
   }
 
-  private updateDepthInstances(school: School, previewFishIndex: number | null): void {
+  private updateDepthInstances(school: School, previewFishIndex: number | null): number {
     let count = 0;
     const depthRange = Math.max(FISH.depth.visualEnd - FISH.depth.visualStart, 0.001);
     for (let index = 0; index < school.count && count < MAX_FISH; index += 1) {
@@ -236,6 +245,15 @@ export class SurfaceDisturbancePass {
       count += 1;
     }
     this.depthGeometry.instanceCount = count;
-    for (const attribute of this.depthAttributes) attribute.needsUpdate = true;
+    if (count > 0) {
+      const uploadCount = count * 2;
+      for (let i = 0; i < this.depthAttributes.length; i += 1) {
+        const attribute = this.depthAttributes[i];
+        attribute.clearUpdateRanges();
+        attribute.addUpdateRange(0, uploadCount);
+        attribute.needsUpdate = true;
+      }
+    }
+    return count;
   }
 }
