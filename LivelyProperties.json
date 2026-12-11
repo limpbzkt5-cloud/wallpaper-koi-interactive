@@ -35,7 +35,84 @@
     "type": "checkbox",
     "value": false,
     "text": "Ambient River Audio",
-    "help": "Gentle procedural river stream water audio loop."
+    "help": "Gentle procedural river stream and weather-adaptive ambient audio."
+  },
+  "sound_sfx": {
+    "type": "checkbox",
+    "value": true,
+    "text": "Interactive Sound Effects",
+    "help": "Enable subtle interactive water plops, frog croaks, lotus chimes, and lantern bells when audio is on."
+  },
+  "season": {
+    "type": "dropdown",
+    "value": 0,
+    "text": "Seasonal Drift",
+    "help": "Choose drifting sakura petals, lotus petals, autumn Momiji maple leaves, winter snow, or sync with device date.",
+    "items": [
+      "Auto (Device Date)",
+      "Spring (Sakura)",
+      "Summer (Lotus Petals)",
+      "Autumn (Momiji)",
+      "Winter (Snow)",
+      "Off"
+    ]
+  },
+  "season_density": {
+    "type": "slider",
+    "value": 100,
+    "min": 10,
+    "max": 200,
+    "step": 10,
+    "tick": 20,
+    "text": "Seasonal Drift Density (%)",
+    "help": "Adjust the density of drifting petals, autumn leaves, or snowflakes."
+  },
+  "season_wind": {
+    "type": "slider",
+    "value": 100,
+    "min": 0,
+    "max": 200,
+    "step": 10,
+    "tick": 20,
+    "text": "Seasonal Wind Speed (%)",
+    "help": "Adjust the breeze speed and horizontal surface drift of seasonal particles."
+  },
+  "lanterns": {
+    "type": "dropdown",
+    "value": 0,
+    "text": "Floating Paper Lanterns",
+    "help": "Control Toro Nagashi floating paper lanterns (Auto enables them at Sunset and Moonlight).",
+    "items": [
+      "Auto (Sunset & Moonlight)",
+      "Always On",
+      "Off"
+    ]
+  },
+  "lantern_count": {
+    "type": "slider",
+    "value": 2,
+    "min": 1,
+    "max": 5,
+    "step": 1,
+    "tick": 1,
+    "text": "Floating Lantern Count",
+    "help": "Number of ambient floating paper lanterns drifting across the pond (1 to 5)."
+  },
+  "hover_ripple": {
+    "type": "checkbox",
+    "value": true,
+    "text": "Cursor Glide Wake",
+    "help": "Emit subtle water ripples and gentle koi curiosity as you move your cursor across the pond."
+  },
+  "hover_ripple_strength": {
+    "type": "slider",
+    "value": 100,
+    "min": 20,
+    "max": 200,
+    "step": 10,
+    "tick": 20,
+    "text": "Cursor Glide Wake Strength (%)",
+    "help": "Adjust the sensitivity and intensity of cursor hover ripples."
   },
   "clock_mode": {
     "type": "dropdown",

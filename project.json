@@ -59,6 +59,95 @@
         "type": "bool",
         "value": false
       },
+      "sound_sfx": {
+        "condition": "sound.value == true",
+        "order": 6,
+        "text": "Interactive Sound Effects",
+        "type": "bool",
+        "value": true
+      },
+      "season": {
+        "condition": "",
+        "options": [
+          { "label": "Auto (Device Date)", "value": "auto" },
+          { "label": "Spring (Sakura)", "value": "spring" },
+          { "label": "Summer (Lotus Petals)", "value": "summer" },
+          { "label": "Autumn (Momiji)", "value": "autumn" },
+          { "label": "Winter (Snow)", "value": "winter" },
+          { "label": "Off", "value": "off" }
+        ],
+        "order": 7,
+        "text": "Seasonal Drift",
+        "type": "combo",
+        "value": "auto"
+      },
+      "season_density": {
+        "condition": "season.value != 'off'",
+        "fraction": false,
+        "max": 200,
+        "min": 10,
+        "order": 8,
+        "precision": 1,
+        "step": 10,
+        "text": "Seasonal Drift Density (%)",
+        "type": "slider",
+        "value": 100
+      },
+      "season_wind": {
+        "condition": "season.value != 'off'",
+        "fraction": false,
+        "max": 200,
+        "min": 0,
+        "order": 9,
+        "precision": 1,
+        "step": 10,
+        "text": "Seasonal Wind Speed (%)",
+        "type": "slider",
+        "value": 100
+      },
+      "lanterns": {
+        "condition": "",
+        "options": [
+          { "label": "Auto (Sunset & Moonlight)", "value": "auto" },
+          { "label": "Always On", "value": "always" },
+          { "label": "Off", "value": "off" }
+        ],
+        "order": 10,
+        "text": "Floating Paper Lanterns",
+        "type": "combo",
+        "value": "auto"
+      },
+      "lantern_count": {
+        "condition": "lanterns.value != 'off'",
+        "fraction": false,
+        "max": 5,
+        "min": 1,
+        "order": 11,
+        "precision": 1,
+        "step": 1,
+        "text": "Floating Lantern Count",
+        "type": "slider",
+        "value": 2
+      },
+      "hover_ripple": {
+        "condition": "",
+        "order": 12,
+        "text": "Cursor Glide Wake",
+        "type": "bool",
+        "value": true
+      },
+      "hover_ripple_strength": {
+        "condition": "hover_ripple.value == true",
+        "fraction": false,
+        "max": 200,
+        "min": 20,
+        "order": 13,
+        "precision": 1,
+        "step": 10,
+        "text": "Cursor Glide Wake Strength (%)",
+        "type": "slider",
+        "value": 100
+      },
       "clock_mode": {
         "condition": "",
         "options": [
@@ -66,7 +155,7 @@
           { "label": "Floating (Crisp Surface HUD)", "value": 1 },
           { "label": "Off (Disabled)", "value": 2 }
         ],
-        "order": 6,
+        "order": 14,
         "text": "Pond Clock Style",
         "type": "combo",
         "value": 0
@@ -77,14 +166,14 @@
           { "label": "24-Hour", "value": 0 },
           { "label": "12-Hour (AM/PM)", "value": 1 }
         ],
-        "order": 7,
+        "order": 15,
         "text": "Clock Format",
         "type": "combo",
         "value": 0
       },
       "clock_seconds": {
         "condition": "clock_mode.value != 2",
-        "order": 8,
+        "order": 16,
         "text": "Show Seconds Counter",
         "type": "bool",
         "value": false
@@ -94,7 +183,7 @@
         "fraction": false,
         "max": 100,
         "min": 10,
-        "order": 9,
+        "order": 17,
         "precision": 1,
         "step": 2,
         "text": "Clock Opacity (%)",
@@ -106,7 +195,7 @@
         "fraction": false,
         "max": 200,
         "min": 0,
-        "order": 10,
+        "order": 18,
         "precision": 1,
         "step": 5,
         "text": "Pixel Wooden Boat Scale (%)",
@@ -118,7 +207,7 @@
         "fraction": false,
         "max": 200,
         "min": 0,
-        "order": 11,
+        "order": 19,
         "precision": 1,
         "step": 5,
         "text": "Boat Cruising Speed (%)",
@@ -127,14 +216,14 @@
       },
       "scatter": {
         "condition": "",
-        "order": 12,
+        "order": 20,
         "text": "Scatter Koi",
         "type": "button",
         "value": false
       },
       "reset": {
         "condition": "",
-        "order": 13,
+        "order": 21,
         "text": "Reset Pond",
         "type": "button",
         "value": false
@@ -147,7 +236,7 @@
           { "label": "Rare (~5 Mins)", "value": 2 },
           { "label": "Disabled", "value": 3 }
         ],
-        "order": 14,
+        "order": 22,
         "text": "Rare Visitor Frequency",
         "type": "combo",
         "value": 0
@@ -157,7 +246,7 @@
         "fraction": false,
         "max": 100,
         "min": 0,
-        "order": 15,
+        "order": 23,
         "precision": 1,
         "step": 5,
         "text": "Mutation Metamorphosis Rate (%)",
@@ -166,98 +255,98 @@
       },
       "allow_crimson": {
         "condition": "",
-        "order": 16,
+        "order": 24,
         "text": "Allow Crimson Mutation",
         "type": "bool",
         "value": false
       },
       "allow_bunny": {
         "condition": "",
-        "order": 17,
+        "order": 25,
         "text": "Allow Bunny Mutation",
         "type": "bool",
         "value": false
       },
       "allow_aurora": {
         "condition": "",
-        "order": 18,
+        "order": 26,
         "text": "Allow Aurora Mutation",
         "type": "bool",
         "value": false
       },
       "allow_umbra": {
         "condition": "",
-        "order": 19,
+        "order": 27,
         "text": "Allow Umbra Mutation",
         "type": "bool",
         "value": false
       },
       "allow_midas": {
         "condition": "",
-        "order": 20,
+        "order": 28,
         "text": "Allow Midas Mutation",
         "type": "bool",
         "value": false
       },
       "allow_electric": {
         "condition": "",
-        "order": 21,
+        "order": 29,
         "text": "Allow Electric Mutation",
         "type": "bool",
         "value": false
       },
       "allow_frozen": {
         "condition": "",
-        "order": 22,
+        "order": 30,
         "text": "Allow Frozen Mutation",
         "type": "bool",
         "value": false
       },
       "allow_nuclear": {
         "condition": "",
-        "order": 23,
+        "order": 31,
         "text": "Allow Nuclear Mutation",
         "type": "bool",
         "value": false
       },
       "allow_mythical": {
         "condition": "",
-        "order": 24,
+        "order": 32,
         "text": "Allow Mythical Mutation",
         "type": "bool",
         "value": false
       },
       "allow_rainbow_cluster": {
         "condition": "",
-        "order": 25,
+        "order": 33,
         "text": "Allow Rainbow Cluster Mutation",
         "type": "bool",
         "value": false
       },
       "allow_ishmael": {
         "condition": "",
-        "order": 26,
+        "order": 34,
         "text": "Allow Ishmael Mutation",
         "type": "bool",
         "value": false
       },
       "allow_serene": {
         "condition": "",
-        "order": 27,
+        "order": 35,
         "text": "Allow Serene Mutation",
         "type": "bool",
         "value": false
       },
       "allow_astraeus": {
         "condition": "",
-        "order": 28,
+        "order": 36,
         "text": "Allow Astraeus Mutation",
         "type": "bool",
         "value": false
       },
       "allow_abyssal": {
         "condition": "",
-        "order": 29,
+        "order": 37,
         "text": "Allow Abyssal Mutation",
         "type": "bool",
         "value": false
@@ -270,7 +359,7 @@
           { "label": "45 FPS (Balanced)", "value": "45" },
           { "label": "30 FPS (Power Saver)", "value": "30" }
         ],
-        "order": 30,
+        "order": 38,
         "text": "Frame Rate Limit",
         "type": "combo",
         "value": "native"
