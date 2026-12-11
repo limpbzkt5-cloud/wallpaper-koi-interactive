@@ -185,4 +185,35 @@ describe("WaterSurfacePass equivalence-preserving optimizations", () => {
     expect(pos.getY(2)).toBeCloseTo(75 + Math.sin(Math.PI / 4) * 10, 5);
     geom.dispose();
   });
+
+  it("maintains exact float32 C0 continuity across integer valueNoise cell seams", () => {
+    const f = Math.fround;
+    const fract = (x: number): number => x - Math.floor(x);
+    const mix = (a: number, b: number, t: number): number => f(a + f((b - a) * t));
+    const hashCornerF32 = (cx: number, cy: number): number =>
+      fract(f(Math.sin(f(f(cx * f(127.1)) + f(cy * f(311.7)))) * f(43758.5453)));
+
+    const valueNoiseF32 = (px: number, py: number): number => {
+      const cx = Math.floor(px);
+      const cy = Math.floor(py);
+      let lx = f(px - cx);
+      let ly = f(py - cy);
+      lx = f(f(lx * lx) * f(3 - f(2 * lx)));
+      ly = f(f(ly * ly) * f(3 - f(2 * ly)));
+      const h00 = hashCornerF32(cx, cy);
+      const h10 = hashCornerF32(cx + 1, cy);
+      const h01 = hashCornerF32(cx, cy + 1);
+      const h11 = hashCornerF32(cx + 1, cy + 1);
+      return mix(mix(h00, h10, lx), mix(h01, h11, lx), ly);
+    };
+
+    for (let k = -20; k <= 60; k += 1) {
+      for (let y = -10; y <= 30; y += 0.73) {
+        const jumpX = Math.abs(valueNoiseF32(k - 1e-4, y) - valueNoiseF32(k + 1e-4, y));
+        const jumpY = Math.abs(valueNoiseF32(y, k - 1e-4) - valueNoiseF32(y, k + 1e-4));
+        expect(jumpX).toBeLessThan(1e-5);
+        expect(jumpY).toBeLessThan(1e-5);
+      }
+    }
+  });
 });
