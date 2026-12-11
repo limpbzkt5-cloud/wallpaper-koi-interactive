@@ -64,6 +64,31 @@ describe("Pond interactive controls, cursor wake, lotus bloom, soundscape & conf
     soundscape.dispose();
   });
 
+  it("only runs the moonlight cricket timer when audio is enabled and weather is moonlight", () => {
+    const soundscape = new PondSoundscape();
+    const fakeCtx = {
+      state: "running",
+      currentTime: 0,
+      sampleRate: 44100,
+    } as unknown as AudioContext;
+    const fakeGain = {} as unknown as GainNode;
+
+    soundscape.attach(fakeCtx, fakeGain);
+    expect(soundscape.hasActiveNightTimer()).toBe(false);
+
+    soundscape.setAmbientEnabled(true);
+    soundscape.setWeather("sunny", false);
+    expect(soundscape.hasActiveNightTimer()).toBe(false);
+
+    soundscape.setWeather("moonlight", false);
+    expect(soundscape.hasActiveNightTimer()).toBe(true);
+
+    soundscape.setAmbientEnabled(false);
+    expect(soundscape.hasActiveNightTimer()).toBe(false);
+
+    soundscape.dispose();
+  });
+
   it("keeps Wallpaper Engine project.json and LivelyProperties.json valid and synchronized for all new controls", () => {
     const weProps = project.general.properties as Record<string, any>;
     const livelyProps = lively as Record<string, any>;

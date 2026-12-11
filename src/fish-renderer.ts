@@ -617,6 +617,7 @@ export class FishRenderer {
   }
 
   public dispose(): void {
+    this.lotusLeaves.dispose();
     this.pondFauna.dispose();
     this.seasonalDrift.dispose();
     this.paperLanterns.dispose();
@@ -754,7 +755,7 @@ export class FishRenderer {
       school,
     );
     if (previewIndex === null) {
-      this.seasonalDrift.update(frameDt, time, school.ripples, school);
+      this.seasonalDrift.update(frameDt, time, school.ripples, school, this.lotusLeaves);
       this.paperLanterns.update(
         frameDt,
         time,

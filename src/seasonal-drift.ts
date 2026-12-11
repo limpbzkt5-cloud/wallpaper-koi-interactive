@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { CANVAS_HEIGHT, CANVAS_WIDTH, MAX_RIPPLES } from "./config";
 import { clamp, type Vec2, vec } from "./math";
+import type { LotusLeavesPass } from "./lotus-leaves";
 import type { RippleSystem } from "./ripple-system";
 import type { School } from "./school";
 
@@ -355,6 +356,10 @@ export class SeasonalDriftPass {
     return count;
   }
 
+  public getParticles(): readonly SeasonalParticle[] {
+    return this.particles;
+  }
+
   public resize(widthScale: number, heightScale: number): void {
     for (let i = 0; i < MAX_PARTICLES; i += 1) {
       const p = this.particles[i];
@@ -391,8 +396,11 @@ export class SeasonalDriftPass {
       p.altitude = startLanded ? 0 : 4 + Math.random() * 28;
       p.age = startLanded ? Math.random() * 8.0 : 0;
     } else {
-      // Spawn gracefully along top or upwind left margin
-      if (Math.random() < 0.65) {
+      // When wind is nearly calm, spawn inside the viewport so particles drift gently down everywhere
+      if (this.windSpeedScale < 0.15) {
+        p.x = 8 + Math.random() * Math.max(20, CANVAS_WIDTH - 16);
+        p.y = 6 + Math.random() * Math.max(20, CANVAS_HEIGHT * 0.85);
+      } else if (Math.random() < 0.65) {
         p.x = -12 + Math.random() * (CANVAS_WIDTH * 0.92);
         p.y = -8 + Math.random() * (CANVAS_HEIGHT * 0.35);
       } else {
@@ -455,6 +463,7 @@ export class SeasonalDriftPass {
     time: number,
     ripples?: RippleSystem | null,
     school?: School | null,
+    lotusLeaves?: LotusLeavesPass | null,
   ): void {
     // Re-evaluate auto date season periodically (every 60s)
     if (this.mode === "auto" && (this.lastDateCheckTime < 0 || time - this.lastDateCheckTime >= 60)) {
@@ -575,16 +584,16 @@ export class SeasonalDriftPass {
             }
           }
 
-          // Gentle parting when shallow koi swim underneath
+          // Gentle parting when shallow koi (including active visitors) swim underneath
           if (school) {
-            const fishCount = school.count;
-            for (let fIdx = 0; fIdx < fishCount; fIdx += 1) {
-              const fish = school.fish[fIdx];
-              if (fish.depth > 0.45) continue;
+            const fishList = school.fish;
+            const partByFish = (idx: number): void => {
+              const fish = fishList[idx];
+              if (!fish || fish.depth > 0.45) return;
               const dx = p.x - fish.position.x;
-              if (Math.abs(dx) > 20) continue;
+              if (Math.abs(dx) > 20) return;
               const dy = p.y - fish.position.y;
-              if (Math.abs(dy) > 20) continue;
+              if (Math.abs(dy) > 20) return;
               const dSq = dx * dx + dy * dy;
               if (dSq > 1 && dSq < 360) {
                 const d = Math.sqrt(dSq);
@@ -592,6 +601,12 @@ export class SeasonalDriftPass {
                 p.vx += (dx / d) * push;
                 p.vy += (dy / d) * push;
               }
+            };
+            for (let fIdx = 0; fIdx < school.count; fIdx += 1) {
+              partByFish(fIdx);
+            }
+            for (let v = 0; v < school.visitorIndices.length; v += 1) {
+              if (school.visitorActive[v]) partByFish(school.visitorIndices[v]);
             }
           }
         }
@@ -599,6 +614,32 @@ export class SeasonalDriftPass {
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.rotation += p.spinSpeed * 0.16 * dt;
+
+        // Floating petals & autumn leaves glide organically around lily pads rather than sailing over them
+        if (this.resolvedSeason !== "winter" && lotusLeaves) {
+          const leafCount = lotusLeaves.getLeafCount();
+          for (let lIdx = 0; lIdx < leafCount; lIdx += 1) {
+            const leaf = lotusLeaves.getLeafState(lIdx);
+            if (!leaf) continue;
+            const minDist = leaf.radius * 1.05 + p.size * 0.6;
+            const dx = p.x - leaf.center.x;
+            const dy = p.y - leaf.center.y;
+            if (Math.abs(dx) >= minDist || Math.abs(dy) >= minDist) continue;
+            const dSq = dx * dx + dy * dy;
+            if (dSq >= minDist * minDist) continue;
+            const d = Math.sqrt(dSq);
+            const nx = d > 0.001 ? dx / d : 1;
+            const ny = d > 0.001 ? dy / d : 0;
+            p.x = leaf.center.x + nx * minDist;
+            p.y = leaf.center.y + ny * minDist;
+            // Slide tangentially along the leaf rim
+            const vn = p.vx * nx + p.vy * ny;
+            if (vn < 0) {
+              p.vx -= vn * nx;
+              p.vy -= vn * ny;
+            }
+          }
+        }
       }
 
       // Recycle if drifted off-screen or finished floating lifetime

@@ -362,7 +362,19 @@ export function App() {
     soundscapeRef.current.setWeather(activeWeather.id, settings.meta().rain);
     const disconnectEffects = connectSettingsEffects(settings, { school, renderer });
 
+    // Cache canvas bounding rect to avoid per-mousemove layout queries on desktop hover
+    const cachedCanvasRect = { left: 0, top: 0, width: CANVAS_WIDTH, height: CANVAS_HEIGHT };
+    const updateCachedCanvasRect = (): void => {
+      const bounds = canvas.getBoundingClientRect();
+      cachedCanvasRect.left = bounds.left || 0;
+      cachedCanvasRect.top = bounds.top || 0;
+      cachedCanvasRect.width = bounds.width > 0 ? bounds.width : (window.innerWidth || CANVAS_WIDTH);
+      cachedCanvasRect.height = bounds.height > 0 ? bounds.height : (window.innerHeight || CANVAS_HEIGHT);
+    };
+    updateCachedCanvasRect();
+
     const resizeObserver = new ResizeObserver(() => {
+      updateCachedCanvasRect();
       const nextSize = pondRenderSize(display);
       if (nextSize.width === CANVAS_WIDTH && nextSize.height === CANVAS_HEIGHT) return;
       const oldWidth = CANVAS_WIDTH;
@@ -372,6 +384,7 @@ export function App() {
       renderer.resize(nextSize.width, nextSize.height, oldWidth, oldHeight);
     });
     resizeObserver.observe(display);
+    window.addEventListener("resize", updateCachedCanvasRect);
 
     let animationFrame = 0;
     let accumulator = 0;
@@ -1065,12 +1078,22 @@ export function App() {
     let lastHoverX = 0;
     let lastHoverY = 0;
     let lastHoverEmitTime = 0;
+    let lastRawMoveTime = 0;
+    let lastRawClientX = Number.NaN;
+    let lastRawClientY = Number.NaN;
 
     const cancelHoldFeed = (): void => {
       if (holdFeedTimer !== null) {
         clearTimeout(holdFeedTimer);
         holdFeedTimer = null;
       }
+    };
+
+    const handlePointerReset = (): void => {
+      cancelHoldFeed();
+      isMouseDown = false;
+      activeBoatInteraction = null;
+      hasLastHoverPos = false;
     };
 
     const dropFoodAt = (pos: Vec2): void => {
@@ -1082,13 +1105,10 @@ export function App() {
     };
 
     const writePondPointerPos = (clientX: number, clientY: number, out: Vec2): Vec2 => {
-      const bounds = canvas.getBoundingClientRect();
-      const width = bounds.width > 0 ? bounds.width : (window.innerWidth || CANVAS_WIDTH);
-      const height = bounds.height > 0 ? bounds.height : (window.innerHeight || CANVAS_HEIGHT);
-      const left = bounds.left || 0;
-      const top = bounds.top || 0;
-      out.x = clamp(((clientX - left) / width) * CANVAS_WIDTH, 0, CANVAS_WIDTH);
-      out.y = clamp(((clientY - top) / height) * CANVAS_HEIGHT, 0, CANVAS_HEIGHT);
+      const width = cachedCanvasRect.width > 0 ? cachedCanvasRect.width : CANVAS_WIDTH;
+      const height = cachedCanvasRect.height > 0 ? cachedCanvasRect.height : CANVAS_HEIGHT;
+      out.x = clamp(((clientX - cachedCanvasRect.left) / width) * CANVAS_WIDTH, 0, CANVAS_WIDTH);
+      out.y = clamp(((clientY - cachedCanvasRect.top) / height) * CANVAS_HEIGHT, 0, CANVAS_HEIGHT);
       return out;
     };
 
@@ -1120,13 +1140,13 @@ export function App() {
         return;
       }
 
-      isMouseDown = true;
       holdFeedTriggered = false;
       cancelHoldFeed();
 
       // 1. Pixel Boat interaction zones (anchor / music / food / drag)
       const zone = renderer.pixelBoat.hitTest(pointerPos);
       if (zone !== null) {
+        isMouseDown = true;
         activeBoatInteraction = {
           startPos: pointerPos,
           zone,
@@ -1135,7 +1155,7 @@ export function App() {
         return;
       }
 
-      // 2. Direct click on the pond frog -> playful hop + soft croak SFX
+      // 2. Direct click on the pond frog -> playful hop + soft croak SFX (do not leave isMouseDown stuck)
       if (renderer.pondFauna.hitTestFrog(pointerPos)) {
         if (renderer.pondFauna.pokeFrog(renderer.lotusLeaves, school.ripples)) {
           soundscapeRef.current.playFrogCroak();
@@ -1172,6 +1192,7 @@ export function App() {
       lastOpenClickY = pointerPos.y;
 
       // 5. Standard open-water ripple + koi call + start press-and-hold feed timer
+      isMouseDown = true;
       renderer.pondFauna.notifyWaterDisturbed(pointerPos);
       school.callTo(pointerPos);
       soundscapeRef.current.playWaterPlop(0.68);
@@ -1188,11 +1209,30 @@ export function App() {
 
     let lastMoveTime = 0;
     const handlePointerMove = (event: MouseEvent | PointerEvent): void => {
+      const now = performance.now();
+      // Deduplicate paired pointermove + mousemove firing in the same frame at the same coordinates
+      if (
+        now - lastRawMoveTime < 4 &&
+        event.clientX === lastRawClientX &&
+        event.clientY === lastRawClientY
+      ) {
+        return;
+      }
+      lastRawMoveTime = now;
+      lastRawClientX = event.clientX;
+      lastRawClientY = event.clientY;
+
+      // Auto-recover if OS / wallpaper host swallowed mouseup while focus shifted
+      if (isMouseDown && "buttons" in event && (event.buttons & 1) === 0) {
+        cancelHoldFeed();
+        isMouseDown = false;
+        activeBoatInteraction = null;
+      }
+
       if (!isMouseDown) {
         // Gentle Cursor Glide Wake on hover (zero-allocation hot path)
         if (!hoverRippleEnabledRef.current || isSuspended) return;
         writePondPointerPos(event.clientX, event.clientY, hoverPosScratch);
-        const now = performance.now();
         if (!hasLastHoverPos) {
           lastHoverX = hoverPosScratch.x;
           lastHoverY = hoverPosScratch.y;
@@ -1246,7 +1286,6 @@ export function App() {
         }
       }
 
-      const now = performance.now();
       if (now - lastMoveTime < 45) return;
       lastMoveTime = now;
 
@@ -1312,6 +1351,8 @@ export function App() {
     window.addEventListener("mousemove", handlePointerMove as EventListener);
     window.addEventListener("pointerup", handlePointerUp as EventListener);
     window.addEventListener("mouseup", handlePointerUp as EventListener);
+    window.addEventListener("pointercancel", handlePointerReset);
+    window.addEventListener("blur", handlePointerReset);
 
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.repeat) return;
@@ -1460,6 +1501,7 @@ export function App() {
       }
       disconnectEffects();
       resizeObserver.disconnect();
+      window.removeEventListener("resize", updateCachedCanvasRect);
       cancelHoldFeed();
       canvas.removeEventListener("contextmenu", handleContextMenu);
       canvas.removeEventListener("pointerdown", handlePointerDown as EventListener);
@@ -1468,6 +1510,8 @@ export function App() {
       window.removeEventListener("mousemove", handlePointerMove as EventListener);
       window.removeEventListener("pointerup", handlePointerUp as EventListener);
       window.removeEventListener("mouseup", handlePointerUp as EventListener);
+      window.removeEventListener("pointercancel", handlePointerReset);
+      window.removeEventListener("blur", handlePointerReset);
       window.removeEventListener("keydown", handleKeyDown);
       renderer.dispose();
       runtimeRef.current = null;

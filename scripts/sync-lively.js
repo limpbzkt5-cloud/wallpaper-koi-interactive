@@ -48,6 +48,11 @@ function syncLively() {
   if (livelyDir) {
     console.log(`Syncing dist/ to Lively Wallpaper: ${livelyDir}...`);
     fs.mkdirSync(livelyDir, { recursive: true });
+    // Remove stale hashed JS/CSS bundles before copying the latest build
+    const targetAssetsDir = path.join(livelyDir, 'assets');
+    if (fs.existsSync(targetAssetsDir)) {
+      fs.rmSync(targetAssetsDir, { recursive: true, force: true });
+    }
     fs.cpSync(distDir, livelyDir, { recursive: true, force: true });
     console.log('✓ Files copied to Lively Wallpaper.');
   } else {

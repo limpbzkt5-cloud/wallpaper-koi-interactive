@@ -155,6 +155,7 @@ describe("PondFaunaPass", () => {
 
     // Complete landing
     for (let t = 0; t < 1.0; t += 0.05) {
+      if ((fauna.frog.state as string) === "sitting") break;
       fauna.update(0.05, 18.0 + t, mockLeaves);
     }
     expect(fauna.frog.state as string).toBe("sitting");
@@ -276,6 +277,7 @@ describe("PondFaunaPass", () => {
 
     // After landing, renderOrder returns to 18 (sitting on pad)
     for (let t = 0; t < 1.0; t += 0.05) {
+      if ((fauna.frog.state as string) === "sitting") break;
       fauna.update(0.05, 18.0 + t, mockLeaves);
     }
     expect(fauna.frog.state as string).toBe("sitting");

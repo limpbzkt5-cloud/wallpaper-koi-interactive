@@ -849,6 +849,17 @@ export class LotusLeavesPass {
     this.flowers = flowers;
   }
 
+  public dispose(): void {
+    this.disposeMeshes();
+    this.group.remove(this.pollenMesh);
+    this.pollenGeometry.dispose();
+    this.pollenMaterial.dispose();
+    this.shadowMaterial.dispose();
+    this.leafMaterial.dispose();
+    this.veinMaterial.dispose();
+    this.flowerMaterial.dispose();
+  }
+
   private disposeMeshes(): void {
     for (const leaf of this.leaves) {
       this.group.remove(leaf.group);

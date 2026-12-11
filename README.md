@@ -8,7 +8,7 @@
 
 [![Three.js](https://img.shields.io/badge/Three.js-r186-blue.svg)](https://threejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-blue.svg)](https://www.typescriptlang.org/)
-[![Vitest](https://img.shields.io/badge/Vitest-133%2F133%20Passing-brightgreen.svg)]()
+[![Vitest](https://img.shields.io/badge/Vitest-136%2F136%20Passing-brightgreen.svg)]()
 [![Wallpaper Engine](https://img.shields.io/badge/Wallpaper%20Engine-Compatible-orange.svg)]()
 [![Lively Wallpaper](https://img.shields.io/badge/Lively%20Wallpaper-Compatible-cyan.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
@@ -312,7 +312,7 @@ npm install
 # Start local development server with Vite HMR
 npm run dev
 
-# Run full Vitest test suite (133 tests)
+# Run full Vitest test suite (136 tests)
 npm run test
 
 # Compile TypeScript and build production bundle

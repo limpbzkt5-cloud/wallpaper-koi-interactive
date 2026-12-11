@@ -59,4 +59,39 @@ describe("SeasonalDriftPass", () => {
 
     pass.dispose();
   });
+
+  it("spawns inside viewport when wind is 0 and glides landed petals around lily pads", () => {
+    const pass = new SeasonalDriftPass();
+    pass.setSeasonMode("spring");
+    pass.setWindSpeed(0);
+    pass.setDensity(1.5);
+
+    const leafCenter = { x: 240, y: 135 };
+    const leafRadius = 30;
+    const mockLeaves = {
+      getLeafCount: () => 1,
+      getLeafState: () => ({
+        center: leafCenter,
+        radius: leafRadius,
+        pushVel: { x: 0, y: 0 },
+        displacement: 0,
+        visible: true,
+      }),
+    } as any;
+
+    for (let step = 0; step < 80; step += 1) {
+      pass.update(0.05, step * 0.05, null, null, mockLeaves);
+    }
+
+    for (const p of pass.getParticles()) {
+      if (!p.active) continue;
+      expect(p.x).toBeGreaterThanOrEqual(0);
+      if (p.landed) {
+        const dLeaf = Math.hypot(p.x - leafCenter.x, p.y - leafCenter.y);
+        expect(dLeaf).toBeGreaterThanOrEqual(leafRadius * 1.05 + p.size * 0.6 - 0.5);
+      }
+    }
+
+    pass.dispose();
+  });
 });

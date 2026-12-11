@@ -10,6 +10,8 @@ export class PondSoundscape {
   private context: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private rainSource: AudioBufferSourceNode | null = null;
+  private rainBandpass: BiquadFilterNode | null = null;
+  private rainLowpass: BiquadFilterNode | null = null;
   private rainGain: GainNode | null = null;
   private nightTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -80,19 +82,12 @@ export class PondSoundscape {
       source.start();
 
       this.rainSource = source;
+      this.rainBandpass = bandpass;
+      this.rainLowpass = lowpass;
       this.rainGain = gain;
     } catch {
       // Gracefully skip procedural buffer synthesis in mock/restricted audio contexts
     }
-
-    // Gentle intermittent night cricket pulse when moonlight weather is active
-    this.nightTimer = setInterval(() => {
-      if (!this.ambientEnabled || this.weatherId !== "moonlight") return;
-      if (!this.context || this.context.state !== "running") return;
-      if (Math.random() < 0.62) {
-        this.playNightCricketChirp();
-      }
-    }, 3400);
 
     this.syncWeatherLayers();
   }
@@ -117,6 +112,21 @@ export class PondSoundscape {
   }
 
   private syncWeatherLayers(): void {
+    const wantNightTimer =
+      this.context !== null && this.ambientEnabled && this.weatherId === "moonlight";
+    if (wantNightTimer && this.nightTimer === null) {
+      this.nightTimer = setInterval(() => {
+        if (!this.ambientEnabled || this.weatherId !== "moonlight") return;
+        if (!this.context || this.context.state !== "running") return;
+        if (Math.random() < 0.62) {
+          this.playNightCricketChirp();
+        }
+      }, 3400);
+    } else if (!wantNightTimer && this.nightTimer !== null) {
+      clearInterval(this.nightTimer);
+      this.nightTimer = null;
+    }
+
     if (!this.context || !this.rainGain) return;
     const now = this.context.currentTime;
     const isRaining = this.ambientEnabled && (this.rainEnabled || this.weatherId === "rain");
@@ -128,6 +138,27 @@ export class PondSoundscape {
     } catch {
       this.rainGain.gain.value = targetRain;
     }
+  }
+
+  public hasActiveNightTimer(): boolean {
+    return this.nightTimer !== null;
+  }
+
+  private scheduleDisconnect(osc: OscillatorNode, nodes: readonly AudioNode[]): void {
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+      } catch {
+        // Ignore
+      }
+      for (let i = 0; i < nodes.length; i += 1) {
+        try {
+          nodes[i].disconnect();
+        } catch {
+          // Ignore
+        }
+      }
+    };
   }
 
   private canPlaySfx(): boolean {
@@ -165,6 +196,7 @@ export class PondSoundscape {
 
     osc.connect(gain);
     gain.connect(this.masterGain!);
+    this.scheduleDisconnect(osc, [gain]);
     osc.start(now);
     osc.stop(now + 0.105);
   }
@@ -194,6 +226,7 @@ export class PondSoundscape {
 
       osc.connect(gain);
       gain.connect(this.masterGain!);
+      this.scheduleDisconnect(osc, [gain]);
       osc.start(start);
       osc.stop(start + 0.075);
     }
@@ -223,6 +256,7 @@ export class PondSoundscape {
 
       osc.connect(gain);
       gain.connect(this.masterGain!);
+      this.scheduleDisconnect(osc, [gain]);
       osc.start(start);
       osc.stop(start + 0.30);
     }
@@ -252,6 +286,7 @@ export class PondSoundscape {
 
       osc.connect(gain);
       gain.connect(this.masterGain!);
+      this.scheduleDisconnect(osc, [gain]);
       osc.start(start);
       osc.stop(start + 0.52);
     }
@@ -288,6 +323,7 @@ export class PondSoundscape {
       osc.connect(filter);
       filter.connect(gain);
       gain.connect(this.masterGain!);
+      this.scheduleDisconnect(osc, [filter, gain]);
       osc.start(start);
       osc.stop(start + 0.095);
     }
@@ -320,6 +356,7 @@ export class PondSoundscape {
 
       osc.connect(gain);
       gain.connect(this.masterGain!);
+      this.scheduleDisconnect(osc, [gain]);
       osc.start(now);
       osc.stop(now + p.dur + 0.03);
     }
@@ -342,6 +379,7 @@ export class PondSoundscape {
 
       osc.connect(gain);
       gain.connect(this.masterGain);
+      this.scheduleDisconnect(osc, [gain]);
       osc.start(start);
       osc.stop(start + 0.06);
     }
@@ -360,6 +398,22 @@ export class PondSoundscape {
         // Ignore already-stopped source
       }
       this.rainSource = null;
+    }
+    if (this.rainBandpass) {
+      try {
+        this.rainBandpass.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.rainBandpass = null;
+    }
+    if (this.rainLowpass) {
+      try {
+        this.rainLowpass.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.rainLowpass = null;
     }
     if (this.rainGain) {
       try {

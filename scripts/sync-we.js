@@ -81,6 +81,11 @@ function syncWE() {
   fs.mkdirSync(projectDir, { recursive: true });
 
   console.log(`Syncing dist/ to Wallpaper Engine: ${projectDir}...`);
+  // Remove stale hashed JS/CSS bundles before copying the latest build
+  const targetAssetsDir = path.join(projectDir, 'assets');
+  if (fs.existsSync(targetAssetsDir)) {
+    fs.rmSync(targetAssetsDir, { recursive: true, force: true });
+  }
   fs.cpSync(distDir, projectDir, { recursive: true, force: true });
   console.log('✓ Files copied successfully.');
 

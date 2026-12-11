@@ -34,6 +34,7 @@ export interface FloatingLantern {
   seed: number;
   bobPhase: number;
   scale: number;
+  wakeCooldown: number;
 }
 
 const MAX_LANTERNS = 7; // Up to 5 ambient lanterns + 2 user-released buffer slots
@@ -144,6 +145,7 @@ export class PaperLanternsPass {
     seed: i * 1.73 + 0.5,
     bobPhase: i * 1.37,
     scale: 1.0,
+    wakeCooldown: 0,
   }));
 
   private readonly spriteTexture: THREE.CanvasTexture;
@@ -340,6 +342,7 @@ export class PaperLanternsPass {
     l.opacity = 0.05;
     l.bobPhase = Math.random() * Math.PI * 2;
     l.scale = 0.94 + Math.random() * 0.14;
+    l.wakeCooldown = 0.6;
 
     if (obstacles) {
       for (let pass = 0; pass < 4; pass += 1) {
@@ -387,6 +390,40 @@ export class PaperLanternsPass {
       if (dx * dx + dy * dy < capR * capR) return false;
     }
 
+    if (
+      obstacles?.pondClock &&
+      obstacles.pondClock.options.enabled &&
+      obstacles.pondClock.options.mode === "floating"
+    ) {
+      const cx = obstacles.pondClock.mesh.position.x;
+      const cy = obstacles.pondClock.mesh.position.y;
+      const padX = 64 + lanternRadius + 3.5;
+      const padY = 26 + lanternRadius + 3.5;
+      if (Math.abs(x - cx) < padX && Math.abs(y - cy) < padY) return false;
+    }
+
+    if (obstacles?.school) {
+      const school = obstacles.school;
+      const fishList = school.fish;
+      const checkFrozen = (idx: number): boolean => {
+        const fish = fishList[idx];
+        if (!fish || fish.mutation !== FishMutation.Frozen) return false;
+        const tail = fish.spine[SPINE_NODES - 1];
+        const iceX = (fish.position.x + tail.x) * 0.5;
+        const iceY = (fish.position.y + tail.y) * 0.5;
+        const minDist = Math.max(16.0, fish.bodyLength * 0.48) + lanternRadius + 3.0;
+        const dx = x - iceX;
+        const dy = y - iceY;
+        return dx * dx + dy * dy < minDist * minDist;
+      };
+      for (let i = 0; i < school.count; i += 1) {
+        if (checkFrozen(i)) return false;
+      }
+      for (let v = 0; v < school.visitorIndices.length; v += 1) {
+        if (school.visitorActive[v] && checkFrozen(school.visitorIndices[v])) return false;
+      }
+    }
+
     for (let i = 0; i < MAX_LANTERNS; i += 1) {
       if (i === ignoreSlot) continue;
       const other = this.lanterns[i];
@@ -413,14 +450,18 @@ export class PaperLanternsPass {
     const radius = LANTERN_HITBOX_RADIUS * l.scale;
 
     let spawnX = -16;
-    let spawnY = 48 + Math.random() * Math.max(50, CANVAS_HEIGHT - 96);
+    const bankMinY = Math.max(66, CANVAS_HEIGHT * 0.25);
+    const bankMaxY = Math.min(CANVAS_HEIGHT - 58, CANVAS_HEIGHT * 0.78);
+    let spawnY = bankMinY + Math.random() * Math.max(30, bankMaxY - bankMinY);
 
     // Search for an unobstructed open-water lane before placing the lantern
-    for (let attempt = 0; attempt < 14; attempt += 1) {
+    for (let attempt = 0; attempt < 16; attempt += 1) {
       const candX = initialSpread
         ? 55 + Math.random() * Math.max(60, CANVAS_WIDTH - 110)
         : -16;
-      const candY = 34 + Math.random() * Math.max(50, CANVAS_HEIGHT - 68);
+      const candY = initialSpread
+        ? 34 + Math.random() * Math.max(50, CANVAS_HEIGHT - 68)
+        : bankMinY + Math.random() * Math.max(30, bankMaxY - bankMinY);
       if (this.isPositionClear(candX, candY, radius, slot, obstacles)) {
         spawnX = candX;
         spawnY = candY;
@@ -435,11 +476,16 @@ export class PaperLanternsPass {
     l.age = 0;
     l.opacity = 0;
     l.bobPhase = Math.random() * Math.PI * 2;
+    l.wakeCooldown = 0.8;
 
     if (obstacles) {
       for (let pass = 0; pass < 3; pass += 1) {
         this.resolvePairwiseLanterns();
         this.resolveStaticHitboxes(l, obstacles);
+      }
+      // Keep left-bank wraps smoothly off-edge instead of popping inside the viewport
+      if (!initialSpread && l.x > -6) {
+        l.x = -16;
       }
     }
   }
@@ -608,16 +654,22 @@ export class PaperLanternsPass {
     }
 
     if (obstacles?.school) {
-      const fishList = obstacles.school.fish;
-      const fishCount = obstacles.school.count;
-      for (let i = 0; i < fishCount; i += 1) {
-        const fish = fishList[i];
-        if (fish.mutation !== FishMutation.Frozen) continue;
+      const school = obstacles.school;
+      const fishList = school.fish;
+      const steerFrozen = (idx: number): void => {
+        const fish = fishList[idx];
+        if (!fish || fish.mutation !== FishMutation.Frozen) return;
         const tail = fish.spine[SPINE_NODES - 1];
         const iceX = (fish.position.x + tail.x) * 0.5;
         const iceY = (fish.position.y + tail.y) * 0.5;
         const iceR = Math.max(16.0, fish.bodyLength * 0.48);
         this.applyCircleAvoidance(l, iceX, iceY, iceR, lanternRadius, dt);
+      };
+      for (let i = 0; i < school.count; i += 1) {
+        steerFrozen(i);
+      }
+      for (let v = 0; v < school.visitorIndices.length; v += 1) {
+        if (school.visitorActive[v]) steerFrozen(school.visitorIndices[v]);
       }
     }
 
@@ -690,18 +742,24 @@ export class PaperLanternsPass {
       }
     }
 
-    // 3. Frozen ice-cube koi obstacles
+    // 3. Frozen ice-cube koi obstacles (including active rare visitors)
     if (obstacles?.school) {
-      const fishList = obstacles.school.fish;
-      const fishCount = obstacles.school.count;
-      for (let i = 0; i < fishCount; i += 1) {
-        const fish = fishList[i];
-        if (fish.mutation !== FishMutation.Frozen) continue;
+      const school = obstacles.school;
+      const fishList = school.fish;
+      const resolveFrozen = (idx: number): void => {
+        const fish = fishList[idx];
+        if (!fish || fish.mutation !== FishMutation.Frozen) return;
         const tail = fish.spine[SPINE_NODES - 1];
         const iceX = (fish.position.x + tail.x) * 0.5;
         const iceY = (fish.position.y + tail.y) * 0.5;
         const iceR = Math.max(16.0, fish.bodyLength * 0.48);
         this.resolveCircleHitbox(l, iceX, iceY, iceR + lanternRadius + 2.5);
+      };
+      for (let i = 0; i < school.count; i += 1) {
+        resolveFrozen(i);
+      }
+      for (let v = 0; v < school.visitorIndices.length; v += 1) {
+        if (school.visitorActive[v]) resolveFrozen(school.visitorIndices[v]);
       }
     }
 
@@ -832,6 +890,23 @@ export class PaperLanternsPass {
         const inv = 28.0 / spd;
         l.vx *= inv;
         l.vy *= inv;
+      }
+
+      // Emit a subtle micro-wake ripple when waves or obstacle deflection nudge the lantern strongly
+      l.wakeCooldown = Math.max(0, l.wakeCooldown - dt);
+      if (
+        ripples &&
+        l.wakeCooldown <= 0 &&
+        spd > 11.0 &&
+        l.x > 16 &&
+        l.x < CANVAS_WIDTH - 16 &&
+        l.y > 16 &&
+        l.y < CANVAS_HEIGHT - 16
+      ) {
+        l.wakeCooldown = 1.1;
+        this.scratchPos.x = l.x;
+        this.scratchPos.y = l.y;
+        ripples.trigger("mouth", this.scratchPos, 0.22);
       }
 
       l.x += l.vx * dt;

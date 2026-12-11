@@ -131,4 +131,41 @@ describe("PaperLanternsPass", () => {
 
     pass.dispose();
   });
+
+  it("avoids active Frozen visitor koi ice blocks in addition to regular school koi", () => {
+    const pass = new PaperLanternsPass();
+    pass.setMode("always");
+    pass.setTargetCount(1);
+
+    const mockFrozenVisitor = {
+      mutation: "frozen",
+      position: { x: 220, y: 135 },
+      spine: Array.from({ length: 14 }, () => ({ x: 220, y: 135 })),
+      bodyLength: 40,
+    };
+    const mockSchool = {
+      count: 0,
+      fish: [mockFrozenVisitor],
+      visitorIndices: [0],
+      visitorActive: [true],
+    } as any;
+
+    const obstacles = { school: mockSchool };
+    pass.spawnLanternAt(vec(220, 135), null, obstacles);
+
+    for (let step = 0; step < 30; step += 1) {
+      pass.update(0.05, step * 0.05, "moonlight", null, obstacles);
+    }
+
+    const active = pass.getLanterns().filter((l) => l.active);
+    expect(active.length).toBeGreaterThan(0);
+    for (const l of active) {
+      const iceR = Math.max(16, 40 * 0.48);
+      const minDist = iceR + LANTERN_HITBOX_RADIUS * l.scale + 2.0;
+      const d = Math.hypot(l.x - 220, l.y - 135);
+      expect(d).toBeGreaterThanOrEqual(minDist);
+    }
+
+    pass.dispose();
+  });
 });
