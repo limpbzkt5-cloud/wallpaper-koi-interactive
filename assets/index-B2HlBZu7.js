@@ -4465,8 +4465,15 @@ void main() {
     vec2 local = fract(point);
     local = local * local * (3.0 - 2.0 * local);
 
-    float d00 = dot(cell, vec2(127.1, 311.7));
-    vec4 h = fract(sin(d00 + vec4(0.0, 127.1, 311.7, 438.8)) * 43758.5453);
+    // Evaluate each integer corner dot product independently to preserve exact
+    // float32 C0 continuity across shared cell edges before chaotic sin() hashing.
+    vec4 d = vec4(
+      dot(cell, vec2(127.1, 311.7)),
+      dot(cell + vec2(1.0, 0.0), vec2(127.1, 311.7)),
+      dot(cell + vec2(0.0, 1.0), vec2(127.1, 311.7)),
+      dot(cell + vec2(1.0, 1.0), vec2(127.1, 311.7))
+    );
+    vec4 h = fract(sin(d) * 43758.5453);
     return mix(
       mix(h.x, h.y, local.x),
       mix(h.z, h.w, local.x),
@@ -4854,8 +4861,15 @@ void main() {
           vec2 cell = floor(p);
           vec2 f = fract(p);
           f = f * f * (3.0 - 2.0 * f);
-          float d00 = dot(cell, vec2(127.1, 311.7));
-          vec4 h = fract(sin(d00 + vec4(0.0, 127.1, 311.7, 438.8)) * 43758.5453);
+          // Evaluate each integer corner dot product independently so adjacent
+          // cells produce bit-identical float32 hashes along shared borders.
+          vec4 d = vec4(
+            dot(cell, vec2(127.1, 311.7)),
+            dot(cell + vec2(1.0, 0.0), vec2(127.1, 311.7)),
+            dot(cell + vec2(0.0, 1.0), vec2(127.1, 311.7)),
+            dot(cell + vec2(1.0, 1.0), vec2(127.1, 311.7))
+          );
+          vec4 h = fract(sin(d) * 43758.5453);
           return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
         }
 
