@@ -1156,7 +1156,13 @@ export function App() {
       const clickDist = Math.hypot(pointerPos.x - lastOpenClickX, pointerPos.y - lastOpenClickY);
       if (now - lastOpenClickTime <= 340 && clickDist <= 20) {
         lastOpenClickTime = 0;
-        if (renderer.paperLanterns.spawnLanternAt(pointerPos, school.ripples)) {
+        if (
+          renderer.paperLanterns.spawnLanternAt(
+            pointerPos,
+            school.ripples,
+            renderer.getLanternObstacles(school),
+          )
+        ) {
           soundscapeRef.current.playLanternBell();
           return;
         }
@@ -1404,7 +1410,13 @@ export function App() {
           const lanternPos = hasLastHoverPos
             ? vec(lastHoverX, lastHoverY)
             : vec(CANVAS_WIDTH * 0.25, CANVAS_HEIGHT * 0.5);
-          if (renderer.paperLanterns.spawnLanternAt(lanternPos, school.ripples)) {
+          if (
+            renderer.paperLanterns.spawnLanternAt(
+              lanternPos,
+              school.ripples,
+              renderer.getLanternObstacles(school),
+            )
+          ) {
             soundscapeRef.current.playLanternBell();
           }
           break;

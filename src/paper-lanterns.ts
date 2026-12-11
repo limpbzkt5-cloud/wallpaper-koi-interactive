@@ -1,10 +1,25 @@
 import * as THREE from "three";
-import { CANVAS_HEIGHT, CANVAS_WIDTH, MAX_RIPPLES } from "./config";
+import { CANVAS_HEIGHT, CANVAS_WIDTH, MAX_RIPPLES, SPINE_NODES } from "./config";
 import { clamp, type Vec2, vec } from "./math";
+import { FishMutation } from "./mutations";
+import type { LotusLeavesPass } from "./lotus-leaves";
+import type { PixelBoat } from "./pixel-boat";
+import { BOAT_BASE_HEIGHT, BOAT_BASE_WIDTH } from "./pixel-boat";
+import type { PondClock } from "./pond-clock";
+import type { PondFaunaPass } from "./pond-fauna";
 import type { RippleSystem } from "./ripple-system";
+import type { School } from "./school";
 import type { WeatherPresetId } from "./weather";
 
 export type LanternMode = "auto" | "always" | "off";
+
+export interface LanternObstacles {
+  lotusLeaves?: LotusLeavesPass | null;
+  boat?: PixelBoat | null;
+  school?: School | null;
+  pondClock?: PondClock | null;
+  pondFauna?: PondFaunaPass | null;
+}
 
 export interface FloatingLantern {
   active: boolean;
@@ -24,6 +39,8 @@ export interface FloatingLantern {
 const MAX_LANTERNS = 7; // Up to 5 ambient lanterns + 2 user-released buffer slots
 const LANTERN_SPRITE_SIZE = 28;
 const LANTERN_WORLD_SIZE = 19;
+// Physical hitbox radius of the cedar raft & eaves in pond units at scale = 1
+export const LANTERN_HITBOX_RADIUS = 8.0;
 
 const lanternGlowVertexShader = /* glsl */ `
   attribute vec2 aUv;
@@ -103,7 +120,9 @@ function createLanternCanvas(size: number): {
 
 /**
  * Handcrafted Toro Nagashi floating Japanese paper lanterns with warm glowing
- * washi walls, dark cedar raft base, and additive shimmering water reflections.
+ * washi walls, dark cedar raft base, additive shimmering water reflections,
+ * and solid physical collision avoidance against lotus leaves, boat, ice blocks,
+ * floating clock, swimming frog, and other lanterns.
  */
 export class PaperLanternsPass {
   public readonly group = new THREE.Group();
@@ -148,7 +167,7 @@ export class PaperLanternsPass {
   private readonly glowMesh: THREE.Mesh;
   private lastGlowCursor = -1;
 
-  // Pre-allocated ripple scratch arrays
+  // Pre-allocated ripple scratch arrays (zero per-frame GC)
   private readonly rippleX = new Float64Array(MAX_RIPPLES);
   private readonly rippleY = new Float64Array(MAX_RIPPLES);
   private readonly rippleR = new Float64Array(MAX_RIPPLES);
@@ -267,6 +286,10 @@ export class PaperLanternsPass {
     return n;
   }
 
+  public getLanterns(): readonly FloatingLantern[] {
+    return this.lanterns;
+  }
+
   public resize(widthScale: number, heightScale: number): void {
     for (let i = 0; i < MAX_LANTERNS; i += 1) {
       const l = this.lanterns[i];
@@ -277,9 +300,14 @@ export class PaperLanternsPass {
   }
 
   /**
-   * Releases a floating Toro Nagashi paper lantern at the user's pointer position.
+   * Releases a floating Toro Nagashi paper lantern at the user's pointer position,
+   * automatically sliding it clear of any lily pad, boat, or other obstacle hitbox.
    */
-  public spawnLanternAt(pos: Vec2, ripples?: RippleSystem | null): boolean {
+  public spawnLanternAt(
+    pos: Vec2,
+    ripples?: RippleSystem | null,
+    obstacles?: LanternObstacles | null,
+  ): boolean {
     if (this.mode === "off") return false;
 
     let slot = -1;
@@ -290,7 +318,6 @@ export class PaperLanternsPass {
       }
     }
     if (slot < 0) {
-      // Retire oldest active lantern slot
       let oldestAge = -1;
       for (let i = 0; i < MAX_LANTERNS; i += 1) {
         if (this.lanterns[i].age > oldestAge) {
@@ -314,6 +341,13 @@ export class PaperLanternsPass {
     l.bobPhase = Math.random() * Math.PI * 2;
     l.scale = 0.94 + Math.random() * 0.14;
 
+    if (obstacles) {
+      for (let pass = 0; pass < 4; pass += 1) {
+        this.resolvePairwiseLanterns();
+        this.resolveStaticHitboxes(l, obstacles);
+      }
+    }
+
     if (ripples) {
       this.scratchPos.x = l.x;
       this.scratchPos.y = l.y;
@@ -322,24 +356,378 @@ export class PaperLanternsPass {
     return true;
   }
 
-  private spawnAmbientLantern(slot: number, initialSpread: boolean): void {
+  private isPositionClear(
+    x: number,
+    y: number,
+    lanternRadius: number,
+    ignoreSlot: number,
+    obstacles?: LanternObstacles | null,
+  ): boolean {
+    if (obstacles?.lotusLeaves) {
+      const leafCount = obstacles.lotusLeaves.getLeafCount();
+      for (let i = 0; i < leafCount; i += 1) {
+        const leaf = obstacles.lotusLeaves.getLeafState(i);
+        if (!leaf) continue;
+        const minDist = leaf.radius * 1.07 + lanternRadius + 3.0;
+        const dx = x - leaf.center.x;
+        const dy = y - leaf.center.y;
+        if (dx * dx + dy * dy < minDist * minDist) return false;
+      }
+    }
+
+    if (obstacles?.boat && obstacles.boat.options.scale > 0.001 && obstacles.boat.group.visible) {
+      const s = obstacles.boat.options.scale;
+      const halfLen = BOAT_BASE_WIDTH * 0.24 * s;
+      const capR = BOAT_BASE_HEIGHT * 0.36 * s + lanternRadius + 3.5;
+      const bx = obstacles.boat.options.position.x;
+      const by = obstacles.boat.options.position.y;
+      const clampedX = clamp(x - bx, -halfLen, halfLen);
+      const dx = x - (bx + clampedX);
+      const dy = y - by;
+      if (dx * dx + dy * dy < capR * capR) return false;
+    }
+
+    for (let i = 0; i < MAX_LANTERNS; i += 1) {
+      if (i === ignoreSlot) continue;
+      const other = this.lanterns[i];
+      if (!other.active) continue;
+      const minDist = (other.scale * LANTERN_HITBOX_RADIUS) + lanternRadius + 6.0;
+      const dx = x - other.x;
+      const dy = y - other.y;
+      if (dx * dx + dy * dy < minDist * minDist) return false;
+    }
+
+    return true;
+  }
+
+  private spawnAmbientLantern(
+    slot: number,
+    initialSpread: boolean,
+    obstacles?: LanternObstacles | null,
+  ): void {
     const l = this.lanterns[slot];
     l.active = true;
     l.isUserSpawned = false;
     l.retiring = false;
-    if (initialSpread) {
-      l.x = 45 + Math.random() * Math.max(60, CANVAS_WIDTH - 90);
-      l.y = 42 + Math.random() * Math.max(50, CANVAS_HEIGHT - 84);
-    } else {
-      l.x = -16;
-      l.y = 38 + Math.random() * Math.max(50, CANVAS_HEIGHT - 76);
+    l.scale = 0.92 + Math.random() * 0.16;
+    const radius = LANTERN_HITBOX_RADIUS * l.scale;
+
+    let spawnX = -16;
+    let spawnY = 48 + Math.random() * Math.max(50, CANVAS_HEIGHT - 96);
+
+    // Search for an unobstructed open-water lane before placing the lantern
+    for (let attempt = 0; attempt < 14; attempt += 1) {
+      const candX = initialSpread
+        ? 55 + Math.random() * Math.max(60, CANVAS_WIDTH - 110)
+        : -16;
+      const candY = 34 + Math.random() * Math.max(50, CANVAS_HEIGHT - 68);
+      if (this.isPositionClear(candX, candY, radius, slot, obstacles)) {
+        spawnX = candX;
+        spawnY = candY;
+        break;
+      }
     }
+
+    l.x = spawnX;
+    l.y = spawnY;
     l.vx = 4.2 + Math.random() * 2.4;
     l.vy = (Math.random() - 0.5) * 1.4;
     l.age = 0;
     l.opacity = 0;
     l.bobPhase = Math.random() * Math.PI * 2;
-    l.scale = 0.92 + Math.random() * 0.16;
+
+    if (obstacles) {
+      for (let pass = 0; pass < 3; pass += 1) {
+        this.resolvePairwiseLanterns();
+        this.resolveStaticHitboxes(l, obstacles);
+      }
+    }
+  }
+
+  /**
+   * Applies smooth hydrodynamic tangential flow steering around a circular obstacle
+   * so lanterns glide naturally around lily pads, boat, ice blocks, and peers without snagging.
+   */
+  private applyCircleAvoidance(
+    l: FloatingLantern,
+    obsX: number,
+    obsY: number,
+    obsRadius: number,
+    lanternRadius: number,
+    dt: number,
+  ): void {
+    const dx = l.x - obsX;
+    const dy = l.y - obsY;
+    const minDist = obsRadius + lanternRadius + 2.5;
+    const avoidDist = minDist + 16.0;
+    if (Math.abs(dx) >= avoidDist || Math.abs(dy) >= avoidDist) return;
+
+    const distSq = dx * dx + dy * dy;
+    if (distSq >= avoidDist * avoidDist) return;
+
+    const dist = Math.sqrt(distSq);
+    const nx = dist > 0.001 ? dx / dist : 0;
+    const ny = dist > 0.001 ? dy / dist : (l.y < CANVAS_HEIGHT * 0.5 ? 1 : -1);
+
+    const proximity = clamp((avoidDist - dist) / (avoidDist - minDist), 0, 1.5);
+    const pushAccel = proximity * proximity * 26.0 * dt;
+    l.vx += nx * pushAccel;
+    l.vy += ny * pushAccel;
+
+    // Add tangential slip around the obstacle toward the clearer side (prevents head-on stalling)
+    const approaching = l.vx * nx + l.vy * ny;
+    if (approaching < 1.5) {
+      // Tangent vectors: (-ny, nx) and (ny, -nx). Choose the one with positive rightward progress (or toward pond center)
+      const t1x = -ny;
+      const t1y = nx;
+      const score1 = t1x * 1.0 + t1y * ((CANVAS_HEIGHT * 0.5 - obsY) * 0.01);
+      const sign = score1 >= 0 ? 1 : -1;
+      const tangAccel = proximity * 14.0 * dt;
+      l.vx += t1x * sign * tangAccel;
+      l.vy += t1y * sign * tangAccel;
+    }
+  }
+
+  /**
+   * Projects a lantern strictly outside a circular obstacle hitbox and deflects inward velocity.
+   */
+  private resolveCircleHitbox(
+    l: FloatingLantern,
+    obsX: number,
+    obsY: number,
+    minDist: number,
+  ): void {
+    const dx = l.x - obsX;
+    const dy = l.y - obsY;
+    if (Math.abs(dx) >= minDist || Math.abs(dy) >= minDist) return;
+    const distSq = dx * dx + dy * dy;
+    if (distSq >= minDist * minDist) return;
+
+    const dist = Math.sqrt(distSq);
+    let nx: number;
+    let ny: number;
+    if (dist > 0.001) {
+      nx = dx / dist;
+      ny = dy / dist;
+    } else {
+      nx = 0;
+      ny = l.y <= CANVAS_HEIGHT * 0.5 ? 1 : -1;
+    }
+
+    l.x = obsX + nx * minDist;
+    l.y = obsY + ny * minDist;
+
+    // Remove inward radial velocity with gentle damped bounce
+    const vn = l.vx * nx + l.vy * ny;
+    if (vn < 0) {
+      const restitution = 1.25;
+      l.vx -= restitution * vn * nx;
+      l.vy -= restitution * vn * ny;
+    }
+  }
+
+  /**
+   * Soft steering + hard hitbox against an axis-aligned rounded rectangle (floating clock HUD).
+   */
+  private resolveRoundedBoxHitbox(
+    l: FloatingLantern,
+    cx: number,
+    cy: number,
+    halfW: number,
+    halfH: number,
+    lanternRadius: number,
+    dt: number,
+    applySteering: boolean,
+  ): void {
+    const closestX = clamp(l.x, cx - halfW, cx + halfW);
+    const closestY = clamp(l.y, cy - halfH, cy + halfH);
+
+    // Handle point strictly inside the box by pushing out along nearest axis
+    if (l.x > cx - halfW && l.x < cx + halfW && l.y > cy - halfH && l.y < cy + halfH) {
+      const penLeft = l.x - (cx - halfW);
+      const penRight = cx + halfW - l.x;
+      const penTop = l.y - (cy - halfH);
+      const penBottom = cy + halfH - l.y;
+      const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+      const pad = lanternRadius + 3.0;
+      if (minPen === penTop) {
+        l.y = cy - halfH - pad;
+        if (l.vy > 0) l.vy = -l.vy * 0.25;
+      } else if (minPen === penBottom) {
+        l.y = cy + halfH + pad;
+        if (l.vy < 0) l.vy = -l.vy * 0.25;
+      } else if (minPen === penLeft) {
+        l.x = cx - halfW - pad;
+        if (l.vx > 0) l.vx = -l.vx * 0.25;
+      } else {
+        l.x = cx + halfW + pad;
+        if (l.vx < 0) l.vx = -l.vx * 0.25;
+      }
+      return;
+    }
+
+    if (applySteering) {
+      this.applyCircleAvoidance(l, closestX, closestY, 0, lanternRadius + 2.0, dt);
+    } else {
+      this.resolveCircleHitbox(l, closestX, closestY, lanternRadius + 3.0);
+    }
+  }
+
+  private applyObstacleSteering(
+    l: FloatingLantern,
+    slot: number,
+    dt: number,
+    obstacles?: LanternObstacles | null,
+  ): void {
+    const lanternRadius = LANTERN_HITBOX_RADIUS * l.scale;
+
+    if (obstacles?.lotusLeaves) {
+      const leafCount = obstacles.lotusLeaves.getLeafCount();
+      for (let i = 0; i < leafCount; i += 1) {
+        const leaf = obstacles.lotusLeaves.getLeafState(i);
+        if (!leaf) continue;
+        this.applyCircleAvoidance(l, leaf.center.x, leaf.center.y, leaf.radius * 1.07, lanternRadius, dt);
+      }
+    }
+
+    if (obstacles?.boat && obstacles.boat.options.scale > 0.001 && obstacles.boat.group.visible) {
+      const s = obstacles.boat.options.scale;
+      const halfLen = BOAT_BASE_WIDTH * 0.24 * s;
+      const capR = BOAT_BASE_HEIGHT * 0.36 * s;
+      const bx = obstacles.boat.options.position.x;
+      const by = obstacles.boat.options.position.y;
+      const spineX = bx + clamp(l.x - bx, -halfLen, halfLen);
+      this.applyCircleAvoidance(l, spineX, by, capR, lanternRadius + 1.0, dt);
+    }
+
+    if (obstacles?.pondFauna) {
+      const frog = obstacles.pondFauna.frog;
+      if (frog.state === "swimming" || frog.state === "migrating_swim") {
+        this.applyCircleAvoidance(l, frog.x, frog.y, 8.5, lanternRadius, dt);
+      }
+    }
+
+    if (obstacles?.school) {
+      const fishList = obstacles.school.fish;
+      const fishCount = obstacles.school.count;
+      for (let i = 0; i < fishCount; i += 1) {
+        const fish = fishList[i];
+        if (fish.mutation !== FishMutation.Frozen) continue;
+        const tail = fish.spine[SPINE_NODES - 1];
+        const iceX = (fish.position.x + tail.x) * 0.5;
+        const iceY = (fish.position.y + tail.y) * 0.5;
+        const iceR = Math.max(16.0, fish.bodyLength * 0.48);
+        this.applyCircleAvoidance(l, iceX, iceY, iceR, lanternRadius, dt);
+      }
+    }
+
+    if (
+      obstacles?.pondClock &&
+      obstacles.pondClock.options.enabled &&
+      obstacles.pondClock.options.mode === "floating"
+    ) {
+      const cx = obstacles.pondClock.mesh.position.x;
+      const cy = obstacles.pondClock.mesh.position.y;
+      this.resolveRoundedBoxHitbox(l, cx, cy, 64, 26, lanternRadius, dt, true);
+    }
+
+    // Soft separation from other active lanterns
+    for (let j = 0; j < MAX_LANTERNS; j += 1) {
+      if (j === slot) continue;
+      const other = this.lanterns[j];
+      if (!other.active) continue;
+      this.applyCircleAvoidance(l, other.x, other.y, LANTERN_HITBOX_RADIUS * other.scale + 2.0, lanternRadius, dt);
+    }
+  }
+
+  private resolvePairwiseLanterns(): void {
+    for (let i = 0; i < MAX_LANTERNS; i += 1) {
+      const a = this.lanterns[i];
+      if (!a.active) continue;
+      for (let j = i + 1; j < MAX_LANTERNS; j += 1) {
+        const b = this.lanterns[j];
+        if (!b.active) continue;
+        const minDist = (a.scale + b.scale) * LANTERN_HITBOX_RADIUS + 4.5;
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        if (Math.abs(dx) >= minDist || Math.abs(dy) >= minDist) continue;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= minDist * minDist) continue;
+        const dist = Math.sqrt(distSq);
+        const nx = dist > 0.001 ? dx / dist : 1;
+        const ny = dist > 0.001 ? dy / dist : 0;
+        const overlap = (minDist - dist) * 0.5;
+        a.x += nx * overlap;
+        a.y += ny * overlap;
+        b.x -= nx * overlap;
+        b.y -= ny * overlap;
+      }
+    }
+  }
+
+  private resolveStaticHitboxes(
+    l: FloatingLantern,
+    obstacles?: LanternObstacles | null,
+  ): void {
+    const lanternRadius = LANTERN_HITBOX_RADIUS * l.scale;
+
+    // 1. Floating Pond Clock HUD (resolved first so solid leaves & boat win any tight squeeze)
+    if (
+      obstacles?.pondClock &&
+      obstacles.pondClock.options.enabled &&
+      obstacles.pondClock.options.mode === "floating"
+    ) {
+      const cx = obstacles.pondClock.mesh.position.x;
+      const cy = obstacles.pondClock.mesh.position.y;
+      this.resolveRoundedBoxHitbox(l, cx, cy, 64, 26, lanternRadius, 0, false);
+    }
+
+    // 2. Swimming frog in open water
+    if (obstacles?.pondFauna) {
+      const frog = obstacles.pondFauna.frog;
+      if (frog.state === "swimming" || frog.state === "migrating_swim") {
+        this.resolveCircleHitbox(l, frog.x, frog.y, 8.5 + lanternRadius + 2.0);
+      }
+    }
+
+    // 3. Frozen ice-cube koi obstacles
+    if (obstacles?.school) {
+      const fishList = obstacles.school.fish;
+      const fishCount = obstacles.school.count;
+      for (let i = 0; i < fishCount; i += 1) {
+        const fish = fishList[i];
+        if (fish.mutation !== FishMutation.Frozen) continue;
+        const tail = fish.spine[SPINE_NODES - 1];
+        const iceX = (fish.position.x + tail.x) * 0.5;
+        const iceY = (fish.position.y + tail.y) * 0.5;
+        const iceR = Math.max(16.0, fish.bodyLength * 0.48);
+        this.resolveCircleHitbox(l, iceX, iceY, iceR + lanternRadius + 2.5);
+      }
+    }
+
+    // 4. Wooden Pixel Boat hull capsule
+    if (obstacles?.boat && obstacles.boat.options.scale > 0.001 && obstacles.boat.group.visible) {
+      const s = obstacles.boat.options.scale;
+      const halfLen = BOAT_BASE_WIDTH * 0.24 * s;
+      const capR = BOAT_BASE_HEIGHT * 0.36 * s;
+      const bx = obstacles.boat.options.position.x;
+      const by = obstacles.boat.options.position.y;
+      const spineX = bx + clamp(l.x - bx, -halfLen, halfLen);
+      this.resolveCircleHitbox(l, spineX, by, capR + lanternRadius + 3.0);
+    }
+
+    // 5. Lotus leaves resolved last (1.07x covers scalloped petal wobble completely)
+    if (obstacles?.lotusLeaves) {
+      const leafCount = obstacles.lotusLeaves.getLeafCount();
+      for (let i = 0; i < leafCount; i += 1) {
+        const leaf = obstacles.lotusLeaves.getLeafState(i);
+        if (!leaf) continue;
+        this.resolveCircleHitbox(l, leaf.center.x, leaf.center.y, leaf.radius * 1.07 + lanternRadius + 2.5);
+      }
+    }
+
+    // Keep comfortably inside vertical pond margins
+    l.y = clamp(l.y, 18, CANVAS_HEIGHT - 18);
   }
 
   public update(
@@ -347,6 +735,7 @@ export class PaperLanternsPass {
     time: number,
     weatherId: WeatherPresetId,
     ripples?: RippleSystem | null,
+    obstacles?: LanternObstacles | null,
   ): void {
     this.glowMaterial.uniforms.uTime.value = time;
 
@@ -367,7 +756,7 @@ export class PaperLanternsPass {
     if (activeAmbient < desiredAmbient) {
       for (let i = 0; i < MAX_LANTERNS && activeAmbient < desiredAmbient; i += 1) {
         if (!this.lanterns[i].active) {
-          this.spawnAmbientLantern(i, activeAmbient === 0 && time < 1.5);
+          this.spawnAmbientLantern(i, activeAmbient === 0 && time < 1.5, obstacles);
           activeAmbient += 1;
         }
       }
@@ -405,25 +794,15 @@ export class PaperLanternsPass {
 
     const drag = Math.exp(-2.2 * dt);
     const nightBoost = weatherId === "moonlight" ? 1.15 : weatherId === "sunset" ? 0.95 : 0.72;
-    let glowCursor = 0;
 
+    // 1. Physics integration & soft hydrodynamic obstacle avoidance
     for (let i = 0; i < MAX_LANTERNS; i += 1) {
       const l = this.lanterns[i];
-      const spriteMesh = this.spriteMeshes[i];
-      const spriteMat = this.spriteMaterials[i];
-      const shMesh = this.shadowMeshes[i];
-      const shMat = this.shadowMaterials[i];
-
-      if (!l.active) {
-        spriteMesh.visible = false;
-        shMesh.visible = false;
-        continue;
-      }
+      if (!l.active) continue;
 
       l.age += dt;
       l.bobPhase += dt * 1.45;
 
-      // Calm current drift with gentle wave push from ripples
       const baseVx = 4.6 + Math.sin(time * 0.3 + l.seed) * 0.9;
       const baseVy = Math.cos(time * 0.28 + l.seed * 1.3) * 1.1;
       l.vx = (l.vx - baseVx) * drag + baseVx;
@@ -444,15 +823,53 @@ export class PaperLanternsPass {
         }
       }
 
+      // Soft steering around lily pads, boat, ice blocks, floating clock, swimming frog, & peers
+      this.applyObstacleSteering(l, i, dt, obstacles);
+
+      // Cap velocity so strong deflections stay serene and natural
+      const spd = Math.hypot(l.vx, l.vy);
+      if (spd > 28.0) {
+        const inv = 28.0 / spd;
+        l.vx *= inv;
+        l.vy *= inv;
+      }
+
       l.x += l.vx * dt;
-      l.y = clamp(l.y + l.vy * dt, 24, CANVAS_HEIGHT - 24);
+      l.y = clamp(l.y + l.vy * dt, 18, CANVAS_HEIGHT - 18);
+    }
+
+    // 2. Hard 3-pass PBD positional hitbox enforcement:
+    //    separate peer lanterns first, then strictly project outside static obstacles last.
+    for (let pass = 0; pass < 3; pass += 1) {
+      this.resolvePairwiseLanterns();
+      for (let i = 0; i < MAX_LANTERNS; i += 1) {
+        const l = this.lanterns[i];
+        if (!l.active) continue;
+        this.resolveStaticHitboxes(l, obstacles);
+      }
+    }
+
+    // 3. Wrap/retire & commit sprite + glow visuals
+    let glowCursor = 0;
+    for (let i = 0; i < MAX_LANTERNS; i += 1) {
+      const l = this.lanterns[i];
+      const spriteMesh = this.spriteMeshes[i];
+      const spriteMat = this.spriteMaterials[i];
+      const shMesh = this.shadowMeshes[i];
+      const shMat = this.shadowMaterials[i];
+
+      if (!l.active) {
+        spriteMesh.visible = false;
+        shMesh.visible = false;
+        continue;
+      }
 
       if (l.x > CANVAS_WIDTH + 22) {
         if (!l.isUserSpawned && ambientAllowed && !l.retiring) {
-          // Seamlessly wrap around from the left bank
-          l.x = -18;
-          l.y = 38 + Math.random() * Math.max(50, CANVAS_HEIGHT - 76);
-          l.opacity = 0;
+          this.spawnAmbientLantern(i, false, obstacles);
+          spriteMesh.visible = false;
+          shMesh.visible = false;
+          continue;
         } else {
           l.active = false;
           spriteMesh.visible = false;
@@ -461,7 +878,6 @@ export class PaperLanternsPass {
         }
       }
 
-      // Smooth fade-in and retire fade-out
       if (l.retiring) {
         l.opacity = Math.max(0, l.opacity - dt * 0.72);
         if (l.opacity <= 0.005) {
@@ -494,7 +910,6 @@ export class PaperLanternsPass {
       shMesh.scale.setScalar(l.scale * 0.96);
       shMat.opacity = l.opacity * 0.24;
 
-      // Write shimmering warm water reflection glow quad
       const rx = 20.0 * l.scale * (0.94 + 0.06 * flicker);
       const ry = 14.5 * l.scale * (0.94 + 0.06 * flicker);
       const gx = l.x;

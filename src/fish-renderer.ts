@@ -29,7 +29,7 @@ import { PondClock, type ClockMode } from "./pond-clock";
 import { PixelBoat } from "./pixel-boat";
 import { PondFaunaPass } from "./pond-fauna";
 import { SeasonalDriftPass } from "./seasonal-drift";
-import { PaperLanternsPass } from "./paper-lanterns";
+import { PaperLanternsPass, type LanternObstacles } from "./paper-lanterns";
 
 const TRIANGLE_FLOAT_CAPACITY = 144_000;
 const LINE_FLOAT_CAPACITY = 18_000;
@@ -387,6 +387,7 @@ export class FishRenderer {
   public readonly pondFauna = new PondFaunaPass();
   public readonly seasonalDrift = new SeasonalDriftPass();
   public readonly paperLanterns = new PaperLanternsPass();
+  private readonly lanternObstacles: LanternObstacles;
   private readonly underwaterClockScene = new THREE.Scene();
   private readonly floatingClockScene = new THREE.Scene();
   private readonly sortedActiveBuffer: number[] = [];
@@ -448,6 +449,13 @@ export class FishRenderer {
     this.compositeTarget.texture.generateMipmaps = false;
 
     this.pondBed = new PondBedPass();
+    this.lanternObstacles = {
+      lotusLeaves: this.lotusLeaves,
+      boat: this.pixelBoat,
+      school: null,
+      pondClock: this.pondClock,
+      pondFauna: this.pondFauna,
+    };
     this.waterSurface = new WaterSurfacePass(
       this.underwaterTarget.texture,
       this.surfaceDisturbance.texture,
@@ -622,6 +630,11 @@ export class FishRenderer {
     this.renderer.dispose();
   }
 
+  public getLanternObstacles(school?: School | null): LanternObstacles {
+    this.lanternObstacles.school = school ?? this.activeSchool;
+    return this.lanternObstacles;
+  }
+
   public setWeatherPreset(id: WeatherPresetId): void {
     this.activeWeatherId = id;
     this.weather.setPreset(id);
@@ -727,14 +740,10 @@ export class FishRenderer {
     this.seasonalDrift.shadowGroup.visible = previewIndex === null;
     this.paperLanterns.group.visible = previewIndex === null;
     this.paperLanterns.shadowGroup.visible = previewIndex === null;
-    if (previewIndex === null) {
-      this.seasonalDrift.update(frameDt, time, school.ripples, school);
-      this.paperLanterns.update(frameDt, time, this.activeWeatherId, school.ripples);
-    }
     this.clockDate.setTime(Date.now());
     this.pondClock.update(this.clockDate, this.activeWeatherId, time, school.ripples);
-
     this.activeSchool = school;
+    this.lanternObstacles.school = school;
     this.pixelBoat.update(
       time,
       school.ripples,
@@ -744,6 +753,16 @@ export class FishRenderer {
       this.handleBoatWake,
       school,
     );
+    if (previewIndex === null) {
+      this.seasonalDrift.update(frameDt, time, school.ripples, school);
+      this.paperLanterns.update(
+        frameDt,
+        time,
+        this.activeWeatherId,
+        school.ripples,
+        this.lanternObstacles,
+      );
+    }
 
     this.renderer.setRenderTarget(this.underwaterTarget);
     this.renderer.clear();
