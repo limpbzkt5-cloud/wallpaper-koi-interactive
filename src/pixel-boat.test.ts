@@ -343,4 +343,76 @@ describe("PixelBoat", () => {
 
     boat.dispose();
   });
+
+  it("preserves exact grab offset, elevates boat while dragged, and scales hitTest zones accurately", () => {
+    const boat = new PixelBoat();
+    boat.setScale(1.6);
+    boat.facingLeft = true;
+    const center = { ...boat.options.position };
+
+    // Anchor zone scales cleanly with 1.6x boat_scale
+    expect(boat.hitTest(add(center, vec(-BOAT_BASE_WIDTH * 0.35 * 1.6, 0)))).toBe("anchor");
+    expect(boat.hitTest(add(center, vec(-BOAT_BASE_WIDTH * 0.22 * 1.6, 0)))).toBe("music");
+
+    // Grabbing off-center on the stern must not teleport boat center to cursor
+    const grabPoint = add(center, vec(22, 2));
+    boat.startDrag(grabPoint);
+    expect(boat.options.position.x).toBeCloseTo(center.x, 3);
+    expect(boat.options.position.y).toBeCloseTo(center.y, 3);
+
+    // Dragging shifts smoothly by pointer delta and lifts off the water
+    boat.updateDrag(add(grabPoint, vec(-30, 12)));
+    expect(boat.options.position.x).toBeCloseTo(center.x - 30, 2);
+    expect(boat.options.position.y).toBeCloseTo(center.y + 12, 2);
+    for (let i = 1; i <= 15; i += 1) {
+      boat.update(i * 0.016, null, "sunny");
+    }
+    expect(boat.getDragLift()).toBeGreaterThan(0.8);
+
+    // Releasing settles smoothly back down onto the pond
+    boat.endDrag();
+    for (let i = 16; i <= 45; i += 1) {
+      boat.update(i * 0.016, null, "sunny");
+    }
+    expect(boat.getDragLift()).toBeLessThan(0.05);
+
+    boat.dispose();
+  });
+
+  it("launches stern food from the correct mirrored side and supports direct pointer drops", () => {
+    const boat = new PixelBoat();
+    boat.setScale(1.0);
+    boat.facingLeft = false; // Mirrored: food stern is now on the LEFT (-X) side
+    const bx = boat.options.position.x;
+
+    boat.dropFoodPellets(vec(bx - 30, boat.options.position.y + 10), undefined, true);
+    const firstFromBoat = boat.getPellets()[0];
+    expect(firstFromBoat.x).toBeLessThan(bx);
+
+    // Direct open-water drop starts right near the target cursor instead of flying from boat
+    const remoteTarget = vec(40, 220);
+    const prevCount = boat.getPellets().length;
+    boat.dropFoodPellets(remoteTarget, undefined, false);
+    const directPellet = boat.getPellets()[prevCount];
+    expect(Math.hypot(directPellet.x - remoteTarget.x, directPellet.y - remoteTarget.y)).toBeLessThan(15);
+
+    boat.dispose();
+  });
+
+  it("auto-lights the stern Chochin lantern at sunset and moonlight and turns it off in daytime", () => {
+    const boat = new PixelBoat();
+    boat.update(0.016, null, "sunny");
+    expect(boat.isSternLanternLit()).toBe(false);
+
+    boat.update(0.05, null, "sunset");
+    expect(boat.isSternLanternLit()).toBe(true);
+
+    boat.update(0.10, null, "moonlight");
+    expect(boat.isSternLanternLit()).toBe(true);
+
+    boat.update(0.15, null, "overcast");
+    expect(boat.isSternLanternLit()).toBe(false);
+
+    boat.dispose();
+  });
 });

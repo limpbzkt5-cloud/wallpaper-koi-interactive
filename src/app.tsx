@@ -1091,16 +1091,23 @@ export function App() {
 
     const handlePointerReset = (): void => {
       cancelHoldFeed();
+      if (activeBoatInteraction?.isDraggingBoat) {
+        renderer.pixelBoat.endDrag();
+      }
       isMouseDown = false;
       activeBoatInteraction = null;
       hasLastHoverPos = false;
     };
 
-    const dropFoodAt = (pos: Vec2): void => {
-      renderer.pixelBoat.dropFoodPellets(pos, (splashPos) => {
-        school.ripples.trigger("touch", splashPos);
-        school.callTo(splashPos);
-      });
+    const dropFoodAt = (pos: Vec2, fromBoat = true): void => {
+      renderer.pixelBoat.dropFoodPellets(
+        pos,
+        (splashPos) => {
+          school.ripples.trigger("touch", splashPos);
+          school.callTo(splashPos);
+        },
+        fromBoat,
+      );
       soundscapeRef.current.playFeedPlink();
     };
 
@@ -1132,11 +1139,13 @@ export function App() {
         void ambientAudioContextRef.current.resume().catch(() => undefined);
       }
 
+      // Refresh cached rect on clicks so boat & fauna hit-testing is always pixel-accurate
+      updateCachedCanvasRect();
       const pointerPos = getPondPointerPos(event.clientX, event.clientY);
 
       // Right-click drops floating koi food pellets directly at cursor position
       if (event.button === 2) {
-        dropFoodAt(pointerPos);
+        dropFoodAt(pointerPos, false);
         return;
       }
 
@@ -1203,7 +1212,7 @@ export function App() {
         holdFeedTimer = null;
         if (!isMouseDown || activeBoatInteraction) return;
         holdFeedTriggered = true;
-        dropFoodAt(vec(holdFeedStartX, holdFeedStartY));
+        dropFoodAt(vec(holdFeedStartX, holdFeedStartY), false);
       }, 380);
     };
 
@@ -1222,13 +1231,9 @@ export function App() {
       lastRawClientX = event.clientX;
       lastRawClientY = event.clientY;
 
-      // Auto-recover if OS / wallpaper host swallowed mouseup while focus shifted
-      if (isMouseDown && "buttons" in event && (event.buttons & 1) === 0) {
-        cancelHoldFeed();
-        isMouseDown = false;
-        activeBoatInteraction = null;
-      }
-
+      // Note: Do NOT check `event.buttons & 1` here — Wallpaper Engine & Lively CEF
+      // desktop mouse hooks forward synthetic mousemove events with `buttons === 0`
+      // even while the left mouse button is held down during boat dragging.
       if (!isMouseDown) {
         // Gentle Cursor Glide Wake on hover (zero-allocation hot path)
         if (!hoverRippleEnabledRef.current || isSuspended) return;

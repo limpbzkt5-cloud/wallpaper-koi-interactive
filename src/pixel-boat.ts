@@ -137,6 +137,12 @@ export class PixelBoat {
   private readonly material: THREE.MeshBasicMaterial;
   private readonly shadowMaterial: THREE.MeshBasicMaterial;
 
+  // Stern Chochin Lantern Additive Glow (lights up automatically at sunset & moonlight)
+  private readonly sternGlowMaterial: THREE.ShaderMaterial;
+  private readonly sternGlowMesh: THREE.Mesh;
+  private lanternLit = false;
+  private lanternGlowLevel = 0;
+
   // Music Notes Quads & Atlas
   private readonly notesCanvas: HTMLCanvasElement;
   private readonly notesTexture: THREE.CanvasTexture;
@@ -192,6 +198,13 @@ export class PixelBoat {
   private currentY = 0;
   private targetAngle = 0;
   private currentAngle = 0;
+  private dragLift = 0; // 0 = floating on water, 1 = lifted cleanly above water while dragged
+  private landingDip = 0;
+  private landingDipVel = 0;
+  private grabOffsetX = 0;
+  private grabOffsetY = 0;
+  private lastDragWakeX = 0;
+  private lastDragWakeY = 0;
 
   // Navigation & Orbiting states
   public state: BoatState = "orbiting";
@@ -255,6 +268,53 @@ export class PixelBoat {
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 20;
     this.group.add(this.mesh);
+
+    // Stern Chochin Paper Lantern warm radial glow (1 quad, additive, sunset & moonlight)
+    const sternGlowGeometry = new THREE.PlaneGeometry(2, 2);
+    this.sternGlowMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uIntensity: { value: 0 },
+        uTime: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv * 2.0 - 1.0;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        precision highp float;
+        uniform float uIntensity;
+        uniform float uTime;
+        varying vec2 vUv;
+        void main() {
+          if (uIntensity <= 0.002) discard;
+          float r2 = dot(vUv, vUv);
+          if (r2 >= 1.0) discard;
+          float r = sqrt(r2);
+          float flicker = 0.90 + 0.07 * sin(uTime * 6.5) + 0.03 * cos(uTime * 11.7);
+          float edge = smoothstep(1.0, 0.18, r);
+          float core = exp(-r2 * 10.5);
+          float halo = exp(-r2 * 2.4) * edge;
+          float alpha = (core * 0.62 + halo * 0.34) * flicker * uIntensity;
+          if (alpha <= 0.002) discard;
+          vec3 col = mix(vec3(1.0, 0.56, 0.16), vec3(1.0, 0.94, 0.68), clamp(core * 1.25, 0.0, 1.0));
+          gl_FragColor = vec4(col * alpha, alpha);
+        }
+      `,
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    this.sternGlowMesh = new THREE.Mesh(sternGlowGeometry, this.sternGlowMaterial);
+    this.sternGlowMesh.frustumCulled = false;
+    this.sternGlowMesh.visible = false;
+    this.sternGlowMesh.renderOrder = 21;
+    this.group.add(this.sternGlowMesh);
 
     // Contact Shadow Plane (samples boat texture alpha silhouette to eliminate rectangular box)
     const shadowGeometry = new THREE.PlaneGeometry(1, 1);
@@ -483,33 +543,67 @@ export class PixelBoat {
     if (this.anchorState !== "stowed") {
       this.haulAnchorInstant();
     }
+    const grabInsideHull = this.hitTest(pointerPos) !== null;
+    if (grabInsideHull) {
+      // Preserve exact grab point on bow/mid/stern so boat never jumps sideways under cursor
+      this.grabOffsetX = this.options.position.x - pointerPos.x;
+      this.grabOffsetY = this.options.position.y - pointerPos.y;
+    } else {
+      this.grabOffsetX = 0;
+      this.grabOffsetY = 0;
+      const marginX = Math.min(CANVAS_WIDTH * 0.2, 18 * this.options.scale);
+      const marginY = Math.min(CANVAS_HEIGHT * 0.2, 14 * this.options.scale);
+      this.options.position.x = clamp(pointerPos.x, marginX, CANVAS_WIDTH - marginX);
+      this.options.position.y = clamp(pointerPos.y, marginY, CANVAS_HEIGHT - marginY);
+    }
     this.state = "dragging";
-    this.options.position.x = pointerPos.x;
-    this.options.position.y = pointerPos.y;
-    this.lastFramePos.x = pointerPos.x;
-    this.lastFramePos.y = pointerPos.y;
+    this.lastFramePos.x = this.options.position.x;
+    this.lastFramePos.y = this.options.position.y;
+    this.lastDragWakeX = this.options.position.x;
+    this.lastDragWakeY = this.options.position.y;
     this.hasLastFramePos = true;
   }
 
   public updateDrag(pointerPos: Vec2, onWake?: (pos: Vec2) => void): void {
     if (this.state !== "dragging") return;
-    const dx = pointerPos.x - this.options.position.x;
+    const marginX = Math.min(CANVAS_WIDTH * 0.2, 18 * this.options.scale);
+    const marginY = Math.min(CANVAS_HEIGHT * 0.2, 14 * this.options.scale);
+    const targetX = clamp(pointerPos.x + this.grabOffsetX, marginX, CANVAS_WIDTH - marginX);
+    const targetY = clamp(pointerPos.y + this.grabOffsetY, marginY, CANVAS_HEIGHT - marginY);
+    const dx = targetX - this.options.position.x;
     if (Math.abs(dx) > 0.4) {
       this.facingLeft = dx < 0;
     }
-    this.options.position.x = pointerPos.x;
-    this.options.position.y = pointerPos.y;
-    this.wakeTimer += 0.016;
-    if (this.wakeTimer >= 0.28) {
-      this.wakeTimer = 0;
-      onWake?.(pointerPos);
+    this.options.position.x = targetX;
+    this.options.position.y = targetY;
+
+    // Emit skimming wake ripples while lifting off, gated by real drag distance
+    if (this.dragLift < 0.55) {
+      const wakeDist = Math.hypot(targetX - this.lastDragWakeX, targetY - this.lastDragWakeY);
+      if (wakeDist >= 14.0) {
+        this.lastDragWakeX = targetX;
+        this.lastDragWakeY = targetY;
+        onWake?.(this.options.position);
+      }
     }
   }
 
   public endDrag(onSplash?: (pos: Vec2) => void): void {
     if (this.state !== "dragging") return;
+    this.grabOffsetX = 0;
+    this.grabOffsetY = 0;
     this.state = "returning";
+    // Tactile splash dip impulse as the lifted boat settles back onto the water
+    this.landingDipVel = 24.0;
     onSplash?.(this.options.position);
+  }
+
+  public getDragLift(): number {
+    return this.dragLift;
+  }
+
+  public isSternLanternLit(): boolean {
+    return this.lanternLit;
   }
 
   /**
@@ -600,13 +694,13 @@ export class PixelBoat {
     const flipX = this.facingLeft ? 1 : -1;
     const orientedLocalX = localX * flipX;
 
-    // Bow Prow & Mini Anchor Zone (outer front prow of the boat):
+    // Bow Prow & Mini Anchor Zone (scaled cleanly with boatW across any boat_scale 20%-200%):
     // Also hit-tests the submerged anchor dangling in the water when deployed
     const isAnchorDeployedZone =
       this.anchorDropProgress > 0 &&
-      orientedLocalX < -BOAT_BASE_WIDTH * 0.15 &&
+      orientedLocalX < -boatW * 0.15 &&
       localY > 0;
-    if (orientedLocalX < -BOAT_BASE_WIDTH * 0.30 || isAnchorDeployedZone) {
+    if (orientedLocalX < -boatW * 0.30 || isAnchorDeployedZone) {
       return "anchor";
     }
 
@@ -626,11 +720,18 @@ export class PixelBoat {
   public dropFoodPellets(
     targetWaterPos: Vec2,
     onWaterSplash?: (pos: Vec2) => void,
+    fromBoat = true,
   ): void {
-    this.foodRecoilTimer = 0.25; // Trigger tactile squish recoil on food tray
+    if (fromBoat) {
+      this.foodRecoilTimer = 0.25; // Trigger tactile squish recoil on food tray
+      this.redrawSprite();
+    }
 
     const boatCenter = add(this.options.position, vec(0, this.bobY));
-    const foodOrigin = add(boatCenter, vec(BOAT_BASE_WIDTH * 0.25 * this.options.scale, 0));
+    const flipX = this.facingLeft ? 1 : -1;
+    const foodOrigin = fromBoat
+      ? add(boatCenter, vec(BOAT_BASE_WIDTH * 0.25 * this.options.scale * flipX, 0))
+      : targetWaterPos;
 
     // Spawn 3-5 pellets with parabolic trajectory arcs
     const count = 3 + Math.floor(Math.random() * 3);
@@ -640,17 +741,21 @@ export class PixelBoat {
       const targetX = targetWaterPos.x + (Math.random() - 0.5) * 16;
       const targetY = targetWaterPos.y + (Math.random() - 0.5) * 16;
 
-      const flightDuration = 0.40 + Math.random() * 0.25;
-      const vx = (targetX - foodOrigin.x) / flightDuration;
-      const vy = (targetY - foodOrigin.y) / flightDuration;
-      const vz = 18 + Math.random() * 12; // Initial vertical upward arc
+      const flightDuration = fromBoat
+        ? 0.40 + Math.random() * 0.25
+        : 0.26 + Math.random() * 0.14;
+      const startX = fromBoat ? foodOrigin.x : targetX + (Math.random() - 0.5) * 4;
+      const startY = fromBoat ? foodOrigin.y : targetY + (Math.random() - 0.5) * 4;
+      const vx = (targetX - startX) / flightDuration;
+      const vy = (targetY - startY) / flightDuration;
+      const vz = fromBoat ? 18 + Math.random() * 12 : 6 + Math.random() * 6;
 
       this.pellets.push({
-        x: foodOrigin.x,
-        y: foodOrigin.y,
+        x: startX,
+        y: startY,
         vx,
         vy,
-        z: 4.0, // Start slightly above boat rim
+        z: fromBoat ? 4.0 : 10.0,
         vz,
         state: "air",
         age: 0,
@@ -663,7 +768,7 @@ export class PixelBoat {
     if (onWaterSplash) {
       setTimeout(() => {
         onWaterSplash(targetWaterPos);
-      }, 400);
+      }, fromBoat ? 400 : 280);
     }
   }
 
@@ -687,6 +792,7 @@ export class PixelBoat {
       this.noteGeometry.setDrawRange(0, 0);
       this.pelletGeometry.setDrawRange(0, 0);
       this.pelletShadowGeometry.setDrawRange(0, 0);
+      this.sternGlowMesh.visible = false;
       this.wakeTrail.clear();
       return;
     }
@@ -696,6 +802,30 @@ export class PixelBoat {
         ? clamp(time - this.lastUpdateTime, 0.001, 0.05)
         : 0.016;
     this.lastUpdateTime = time;
+
+    // Auto-light the stern Chochin paper lantern during sunset & moonlight
+    const wantLanternLit = weatherId === "sunset" || weatherId === "moonlight";
+    if (wantLanternLit !== this.lanternLit) {
+      this.lanternLit = wantLanternLit;
+      this.redrawSprite();
+    }
+    const targetGlow = weatherId === "moonlight" ? 1.05 : weatherId === "sunset" ? 0.72 : 0.0;
+    this.lanternGlowLevel += (targetGlow - this.lanternGlowLevel) * (1 - Math.exp(-3.2 * dt));
+    this.sternGlowMaterial.uniforms.uTime.value = time;
+    this.sternGlowMaterial.uniforms.uIntensity.value = this.lanternGlowLevel;
+
+    // Smooth FPS-independent drag lift & splash landing dip spring
+    const targetLift = this.state === "dragging" ? 1.0 : 0.0;
+    const liftRate = this.state === "dragging" ? 14.0 : 18.0;
+    this.dragLift += (targetLift - this.dragLift) * (1 - Math.exp(-liftRate * dt));
+    if (Math.abs(this.landingDip) > 0.001 || Math.abs(this.landingDipVel) > 0.01) {
+      const springAcc = -42.0 * this.landingDip - 8.5 * this.landingDipVel;
+      this.landingDipVel += springAcc * dt;
+      this.landingDip = clamp(this.landingDip + this.landingDipVel * dt, -3.5, 4.5);
+    } else {
+      this.landingDip = 0;
+      this.landingDipVel = 0;
+    }
 
     // Extract active koi list for proximity feeding interaction only when pellets exist
     this.activeKoiBuffer.length = 0;
@@ -850,11 +980,12 @@ export class PixelBoat {
       }
     }
 
-    // Calculate true planar velocity across frames (captures orbiting, returning, and dragging)
+    // Calculate true planar velocity across frames (suppress water wake once lifted off water)
     const isAnchoredNow = this.isAnchored();
     const isDraggingNow = this.state === "dragging";
-    const vx = isAnchoredNow ? 0 : (this.options.position.x - prevX) / dt;
-    const vy = isAnchoredNow ? 0 : (this.options.position.y - prevY) / dt;
+    const isAirborneLift = isDraggingNow && this.dragLift > 0.45;
+    const vx = isAnchoredNow || isAirborneLift ? 0 : (this.options.position.x - prevX) / dt;
+    const vy = isAnchoredNow || isAirborneLift ? 0 : (this.options.position.y - prevY) / dt;
     this.boatVelocityScratch.x = vx;
     this.boatVelocityScratch.y = vy;
     this.lastFramePos.x = this.options.position.x;
@@ -895,7 +1026,7 @@ export class PixelBoat {
 
     this.wakeOptionsScratch.time = time;
     this.wakeOptionsScratch.isDragging = isDraggingNow;
-    this.wakeOptionsScratch.isAnchored = isAnchoredNow;
+    this.wakeOptionsScratch.isAnchored = isAnchoredNow || isAirborneLift;
 
     // Update hydrodynamic Kelvin wake ribbons and sparse micro-bubbles
     this.wakeTrail.update(
@@ -949,16 +1080,21 @@ export class PixelBoat {
     this.targetY = ambientBob + rippleDisplacement;
     this.targetAngle = ambientPitch + ripplePitchTorque;
 
-    // Smooth second-order critically damped interpolation
-    this.currentY += (this.targetY - this.currentY) * 0.12;
-    this.currentAngle += (this.targetAngle - this.currentAngle) * 0.10;
+    // FPS-independent critically damped exponential smoothing (consistent across 30/60/144Hz)
+    const yBlend = 1 - Math.exp(-7.8 * dt);
+    const angleBlend = 1 - Math.exp(-6.4 * dt);
+    this.currentY += (this.targetY - this.currentY) * yBlend;
+    this.currentAngle += (this.targetAngle - this.currentAngle) * angleBlend;
 
-    this.bobY = this.currentY;
-    this.pitchAngle = this.currentAngle;
+    this.bobY = this.currentY * (1 - this.dragLift * 0.75) + this.landingDip;
+    this.pitchAngle = this.currentAngle * (1 - this.dragLift * 0.7);
 
     // 3. Tactile recoil timers
     if (this.foodRecoilTimer > 0) {
       this.foodRecoilTimer = Math.max(0, this.foodRecoilTimer - dt);
+      if (this.foodRecoilTimer === 0) {
+        this.redrawSprite();
+      }
     }
     if (this.buttonPressTimer > 0) {
       this.buttonPressTimer = Math.max(0, this.buttonPressTimer - dt);
@@ -1610,12 +1746,40 @@ export class PixelBoat {
       px(ax + 2, ay + 6, "rgba(103, 232, 249, 0.35)");
     }
 
+    // 10. Handcrafted Stern Chochin Paper Lantern (auto-illuminates at sunset & moonlight)
+    const lx = 73;
+    const ly = 14;
+    // Curved cedar lantern hook arm extending slightly off stern post
+    rect(72, 12, 5, 1, C_OUTLINE);
+    px(74, 13, C_DARK_WOOD);
+    // Top & bottom lacquered caps
+    rect(lx, ly, 4, 1, C_OUTLINE);
+    rect(lx, ly + 6, 4, 1, C_OUTLINE);
+    if (this.lanternLit) {
+      // Warm candlelit Chochin lantern glow
+      rect(lx - 1, ly + 1, 6, 5, "#b45309");
+      rect(lx, ly + 1, 4, 5, "#fbbf24");
+      rect(lx + 1, ly + 2, 2, 3, "#fef08a");
+      px(lx + 1, ly + 3, "#fffbeb");
+      px(lx + 2, ly + 3, "#fffbeb");
+      // Subtle paper ribs
+      px(lx, ly + 3, "#d97706");
+      px(lx + 3, ly + 3, "#d97706");
+    } else {
+      // Unlit natural cream washi paper lantern in daytime
+      rect(lx - 1, ly + 1, 6, 5, C_OUTLINE);
+      rect(lx, ly + 1, 4, 5, "#e7e0d2");
+      rect(lx + 1, ly + 2, 2, 3, "#f5f0e6");
+      px(lx, ly + 3, "#cbbba0");
+      px(lx + 3, ly + 3, "#cbbba0");
+    }
+
     // Commit offscreen canvas updates into Three.js texture
     this.texture.needsUpdate = true;
   }
 
   /**
-   * Synchronize Three.js transforms and shadow placement.
+   * Synchronize Three.js transforms, drag lift, stern lantern glow, and shadow placement.
    */
   private updateTransforms(
     _time: number,
@@ -1624,25 +1788,50 @@ export class PixelBoat {
     const scale = this.options.scale;
     if (scale <= 0.001) return;
 
-    const width = BOAT_BASE_WIDTH * scale;
-    const height = BOAT_BASE_HEIGHT * scale;
+    const lift = this.dragLift;
+    const liftScale = 1.0 + lift * 0.065;
+    const width = BOAT_BASE_WIDTH * scale * liftScale;
+    const height = BOAT_BASE_HEIGHT * scale * liftScale;
     const flipX = this.facingLeft ? 1 : -1;
 
-    // Boat Plane Transform
+    // Boat Plane Transform (elevated smoothly off the pond when picked up)
     const posX = this.options.position.x;
-    const posY = this.options.position.y + this.bobY;
+    const waterY = this.options.position.y + this.bobY;
+    const liftedY = waterY - lift * 7.5 * scale;
+    const rotZ = this.pitchAngle * flipX;
 
-    this.mesh.position.set(posX, posY, 0.05);
-    this.mesh.rotation.z = this.pitchAngle * flipX;
+    this.mesh.position.set(posX, liftedY, 0.05 + lift * 0.10);
+    this.mesh.rotation.z = rotZ;
     this.mesh.scale.set(width * flipX, -height, 1);
 
-    // Contact Shadow Transform
-    const shadowX = posX + shadowInfo.x * scale;
-    const shadowY = posY + shadowInfo.y * scale;
+    // Contact Shadow Transform (separates deeper downward and softens as boat lifts)
+    const shadowX = posX + (shadowInfo.x + lift * 2.5) * scale;
+    const shadowY = waterY + (shadowInfo.y + lift * 9.0) * scale;
 
     this.shadowMesh.position.set(shadowX, shadowY, 0.02);
     this.shadowMesh.rotation.z = this.pitchAngle * 0.7 * flipX;
-    this.shadowMesh.scale.set(width * flipX, -height * 0.75, 1);
+    this.shadowMesh.scale.set(
+      BOAT_BASE_WIDTH * scale * flipX * (1 - lift * 0.08),
+      -BOAT_BASE_HEIGHT * scale * 0.75 * (1 - lift * 0.08),
+      1,
+    );
+    this.shadowMaterial.opacity = shadowInfo.opacity * (1 - lift * 0.38);
+
+    // Synchronize stern Chochin lantern radial glow to stern post in world coordinates
+    const showGlow = this.lanternGlowLevel > 0.01;
+    this.sternGlowMesh.visible = showGlow;
+    if (showGlow) {
+      // Stern lantern local sprite coordinates: x = 74.5/80 -> +0.431, y = 17.5/52 -> -0.163
+      const localX = BOAT_BASE_WIDTH * 0.43 * scale * liftScale * flipX;
+      const localY = -BOAT_BASE_HEIGHT * 0.16 * scale * liftScale;
+      const cosR = Math.cos(rotZ);
+      const sinR = Math.sin(rotZ);
+      const glowX = posX + localX * cosR - localY * sinR;
+      const glowY = liftedY + localX * sinR + localY * cosR;
+      const glowR = 16.5 * scale * liftScale;
+      this.sternGlowMesh.position.set(glowX, glowY, 0.09 + lift * 0.10);
+      this.sternGlowMesh.scale.set(glowR, glowR, 1);
+    }
   }
 
   public getNotes(): readonly MusicNoteParticle[] {
@@ -1659,6 +1848,8 @@ export class PixelBoat {
     this.material.dispose();
     this.shadowMaterial.dispose();
     this.mesh.geometry.dispose();
+    this.sternGlowMesh.geometry.dispose();
+    this.sternGlowMaterial.dispose();
     this.shadowMesh.geometry.dispose();
     this.noteGeometry.dispose();
     this.pelletGeometry.dispose();
