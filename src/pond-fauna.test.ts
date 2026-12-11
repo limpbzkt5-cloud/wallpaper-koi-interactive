@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PondFaunaPass } from "./pond-fauna";
+import { evaluateFireflyFlash, PondFaunaPass } from "./pond-fauna";
 import { vec } from "./math";
 
 describe("PondFaunaPass", () => {
@@ -280,6 +280,104 @@ describe("PondFaunaPass", () => {
     }
     expect(fauna.frog.state as string).toBe("sitting");
     expect(frogMesh.renderOrder).toBe(18);
+
+    fauna.dispose();
+  });
+
+  it("relocates frog off out-of-range edge leaf onto a comfortably visible lily pad on startup", () => {
+    const fauna = new PondFaunaPass();
+    // Leaf 0 sits off-edge at x=-3 (matching default LOTUS_LEAVES[0]); leaf 1 is comfortably visible
+    const mockLeaves = {
+      getLeafCount: () => 2,
+      getLeafState: (idx: number) => {
+        if (idx === 0) {
+          return { center: { x: -3, y: 37 }, radius: 22, pushVel: { x: 0, y: 0 }, displacement: 0, visible: true };
+        }
+        return { center: { x: 140, y: 120 }, radius: 24, pushVel: { x: 0, y: 0 }, displacement: 0, visible: true };
+      },
+      getFlowerOffsetOnLeaf: () => null,
+    } as any;
+
+    fauna.update(0.016, 0.016, mockLeaves, null, "sunny");
+    expect(fauna.frog.leafIndex).toBe(1);
+    expect(fauna.frog.x).toBeCloseTo(140, 1);
+    expect(fauna.frog.y).toBeCloseTo(120, 1);
+
+    fauna.dispose();
+  });
+
+  it("hops playfully to another visible pad when directly poked via hitTestFrog + pokeFrog", () => {
+    const fauna = new PondFaunaPass();
+    const mockLeaves = {
+      getLeafCount: () => 2,
+      getLeafState: (idx: number) => {
+        if (idx === 0) {
+          return { center: { x: 100, y: 100 }, radius: 20, pushVel: { x: 0, y: 0 }, displacement: 0, visible: true };
+        }
+        return { center: { x: 185, y: 110 }, radius: 20, pushVel: { x: 0, y: 0 }, displacement: 0, visible: true };
+      },
+      getFlowerOffsetOnLeaf: () => null,
+    } as any;
+
+    fauna.update(0.016, 0.016, mockLeaves, null, "sunny");
+    expect(fauna.hitTestFrog(vec(102, 99))).toBe(true);
+    expect(fauna.hitTestFrog(vec(260, 200))).toBe(false);
+
+    const poked = fauna.pokeFrog(mockLeaves, null);
+    expect(poked).toBe(true);
+    expect(fauna.frog.state).toBe("jumping");
+    expect(fauna.frog.leafIndex).toBe(1);
+
+    fauna.dispose();
+  });
+
+  it("despawns aging dragonflies cleanly past screen bounds instead of stalling at the edge", () => {
+    const fauna = new PondFaunaPass();
+    const dfs = fauna.getDragonflies() as any[];
+    dfs.push({
+      id: 77,
+      x: 460,
+      y: 120,
+      z: 8,
+      vx: 0,
+      vy: 0,
+      targetX: 460,
+      targetY: 120,
+      hoverTimer: 1.5,
+      colorIdx: 1,
+      heading: 0,
+      wingPhase: 0,
+      age: 35,
+      maxAge: 25,
+      caught: false,
+    });
+
+    for (let step = 0; step < 250; step += 1) {
+      fauna.update(0.05, step * 0.05, null, null, "sunny");
+      if (fauna.getDragonflies().every((d) => d.id !== 77)) break;
+    }
+    expect(fauna.getDragonflies().some((d) => d.id === 77)).toBe(false);
+
+    fauna.dispose();
+  });
+
+  it("evaluates bounded smooth firefly flash curve and keeps fireflies drifting inside pond bounds", () => {
+    for (let deg = 0; deg <= 360; deg += 15) {
+      const f = evaluateFireflyFlash((deg * Math.PI) / 180);
+      expect(f).toBeGreaterThanOrEqual(0);
+      expect(f).toBeLessThanOrEqual(1);
+    }
+
+    const fauna = new PondFaunaPass();
+    for (let step = 0; step < 200; step += 1) {
+      fauna.update(0.05, step * 0.05, null, null, "moonlight");
+    }
+    for (const ff of fauna.getFireflies()) {
+      expect(ff.x).toBeGreaterThanOrEqual(10);
+      expect(ff.y).toBeGreaterThanOrEqual(10);
+      expect(Number.isFinite(ff.vx)).toBe(true);
+      expect(Number.isFinite(ff.vy)).toBe(true);
+    }
 
     fauna.dispose();
   });

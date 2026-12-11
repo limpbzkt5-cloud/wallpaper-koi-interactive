@@ -143,6 +143,50 @@ interface LotusFlowerMesh {
   geometry: THREE.BufferGeometry;
 }
 
+interface PollenMote {
+  alive: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  lifetime: number;
+  size: number;
+  r: number;
+  g: number;
+  b: number;
+}
+
+const MAX_POLLEN_MOTES = 48;
+
+const pollenVertexShader = /* glsl */ `
+  attribute vec2 aUv;
+  attribute vec3 aColor;
+  attribute float aAlpha;
+  varying vec2 vUv;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    vUv = aUv;
+    vColor = aColor;
+    vAlpha = aAlpha;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const pollenFragmentShader = /* glsl */ `
+  precision highp float;
+  varying vec2 vUv;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    float r2 = dot(vUv, vUv);
+    if (r2 >= 1.0 || vAlpha <= 0.002) discard;
+    float glow = exp(-r2 * 4.2) * smoothstep(1.0, 0.15, sqrt(r2)) * vAlpha;
+    gl_FragColor = vec4(vColor * glow, glow);
+  }
+`;
+
 interface LeafDynamicState {
   bob: number;
   bobVel: number;
@@ -198,6 +242,32 @@ export class LotusLeavesPass {
   // Per-frame scratch: animated center of each built leaf.
   private leafCenters: Point[] = [];
   private readonly leafDynamics: LeafDynamicState[] = [];
+  private readonly flowerBloomTimers: number[] = [];
+  private readonly pollenMotes: PollenMote[] = Array.from({ length: MAX_POLLEN_MOTES }, () => ({
+    alive: false,
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    age: 0,
+    lifetime: 1.2,
+    size: 2.0,
+    r: 1.0,
+    g: 0.92,
+    b: 0.52,
+  }));
+  private readonly pollenPositions = new Float32Array(MAX_POLLEN_MOTES * 6 * 3);
+  private readonly pollenUvs = new Float32Array(MAX_POLLEN_MOTES * 6 * 2);
+  private readonly pollenColors = new Float32Array(MAX_POLLEN_MOTES * 6 * 3);
+  private readonly pollenAlphas = new Float32Array(MAX_POLLEN_MOTES * 6);
+  private readonly pollenGeometry = new THREE.BufferGeometry();
+  private readonly pollenPosAttr: THREE.BufferAttribute;
+  private readonly pollenUvAttr: THREE.BufferAttribute;
+  private readonly pollenColAttr: THREE.BufferAttribute;
+  private readonly pollenAlphaAttr: THREE.BufferAttribute;
+  private readonly pollenMaterial: THREE.ShaderMaterial;
+  private readonly pollenMesh: THREE.Mesh;
+  private lastPollenVertCursor = -1;
   private readonly activeRippleX = new Float64Array(MAX_RIPPLES);
   private readonly activeRippleY = new Float64Array(MAX_RIPPLES);
   private readonly activeRippleRadius = new Float64Array(MAX_RIPPLES);
@@ -205,6 +275,34 @@ export class LotusLeavesPass {
   private lastUpdateTime = -1;
 
   public constructor() {
+    this.pollenPosAttr = new THREE.BufferAttribute(this.pollenPositions, 3);
+    this.pollenUvAttr = new THREE.BufferAttribute(this.pollenUvs, 2);
+    this.pollenColAttr = new THREE.BufferAttribute(this.pollenColors, 3);
+    this.pollenAlphaAttr = new THREE.BufferAttribute(this.pollenAlphas, 1);
+    this.pollenPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.pollenUvAttr.setUsage(THREE.DynamicDrawUsage);
+    this.pollenColAttr.setUsage(THREE.DynamicDrawUsage);
+    this.pollenAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.pollenGeometry.setAttribute("position", this.pollenPosAttr);
+    this.pollenGeometry.setAttribute("aUv", this.pollenUvAttr);
+    this.pollenGeometry.setAttribute("aColor", this.pollenColAttr);
+    this.pollenGeometry.setAttribute("aAlpha", this.pollenAlphaAttr);
+
+    this.pollenMaterial = new THREE.ShaderMaterial({
+      vertexShader: pollenVertexShader,
+      fragmentShader: pollenFragmentShader,
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    this.pollenMesh = new THREE.Mesh(this.pollenGeometry, this.pollenMaterial);
+    this.pollenMesh.frustumCulled = false;
+    this.pollenMesh.renderOrder = 19;
+    this.group.add(this.pollenMesh);
+
     this.refreshConfig();
   }
 
@@ -258,6 +356,92 @@ export class LotusLeavesPass {
       displacement,
       visible: true,
     };
+  }
+
+  /**
+   * Returns the local flower offset on the given lily pad, or null if no visible flower is attached.
+   */
+  public getFlowerOffsetOnLeaf(leafIndex: number): Point | null {
+    const visibleFlowerCount = Math.min(LOTUS.visibleFlowerCount, this.flowers.length);
+    for (let i = 0; i < visibleFlowerCount; i += 1) {
+      const flower = LOTUS_FLOWERS[i];
+      if (flower && flower.leafIndex === leafIndex) {
+        return { x: flower.offsetX, y: flower.offsetY };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Hit-test a pond coordinate against visible lotus blossoms.
+   */
+  public hitTestFlower(point: Point): { index: number; pos: Point } | null {
+    const visibleLeafCount = LOTUS.visibleLeafCount;
+    const visibleFlowerCount = Math.min(LOTUS.visibleFlowerCount, this.flowers.length);
+    for (let i = 0; i < visibleFlowerCount; i += 1) {
+      const flower = LOTUS_FLOWERS[i];
+      if (!flower || flower.leafIndex >= visibleLeafCount) continue;
+      const center = this.leafCenters[flower.leafIndex];
+      if (!center) continue;
+      const fx = center.x + flower.offsetX;
+      const fy = center.y + flower.offsetY;
+      const hitRadius = Math.max(10.5, flower.radius * LOTUS.flowerRadiusScale * 1.15);
+      const dx = point.x - fx;
+      const dy = point.y - fy;
+      if (dx * dx + dy * dy <= hitRadius * hitRadius) {
+        return { index: i, pos: { x: fx, y: fy } };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Triggers a gentle petal bloom shimmer and golden pollen burst on the clicked lotus blossom.
+   */
+  public triggerFlowerBloom(flowerIndex: number): Point | null {
+    if (flowerIndex < 0 || flowerIndex >= this.flowers.length) return null;
+    const flower = LOTUS_FLOWERS[flowerIndex];
+    if (!flower) return null;
+    const center = this.leafCenters[flower.leafIndex];
+    if (!center) return null;
+
+    const fx = center.x + flower.offsetX;
+    const fy = center.y + flower.offsetY;
+    while (this.flowerBloomTimers.length <= flowerIndex) {
+      this.flowerBloomTimers.push(0);
+    }
+    this.flowerBloomTimers[flowerIndex] = 1.0;
+
+    // Gentle buoyant bob impulse on the host lily pad
+    const dyn = this.leafDynamics[flower.leafIndex];
+    if (dyn) {
+      dyn.bobVel += 1.45;
+      dyn.tiltVel += 0.35;
+    }
+
+    // Spawn 14 warm golden-rose pollen motes using pre-allocated pool
+    let spawned = 0;
+    for (let i = 0; i < MAX_POLLEN_MOTES && spawned < 14; i += 1) {
+      const mote = this.pollenMotes[i];
+      if (mote.alive) continue;
+      const angle = (spawned / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const speed = 10 + Math.random() * 18;
+      mote.alive = true;
+      mote.x = fx + Math.cos(angle) * 2.2;
+      mote.y = fy + Math.sin(angle) * 2.2;
+      mote.vx = Math.cos(angle) * speed;
+      mote.vy = Math.sin(angle) * speed - (6 + Math.random() * 8);
+      mote.age = 0;
+      mote.lifetime = 0.95 + Math.random() * 0.55;
+      mote.size = 1.7 + Math.random() * 1.4;
+      const warmPink = spawned % 3 === 0;
+      mote.r = 1.0;
+      mote.g = warmPink ? 0.78 : 0.93;
+      mote.b = warmPink ? 0.84 : 0.45;
+      spawned += 1;
+    }
+
+    return { x: fx, y: fy };
   }
 
   public update(time: number, ripples?: any): void {
@@ -477,10 +661,92 @@ export class LotusLeavesPass {
         center.y + flower.offsetY,
         0,
       );
-      const flowerScale = 1 + (dyn ? dyn.bob * 0.12 : 0);
+      let bloomScale = 0;
+      let bloomSpin = 0;
+      if (flowerIndex < this.flowerBloomTimers.length && this.flowerBloomTimers[flowerIndex] > 0) {
+        const t = Math.max(0, this.flowerBloomTimers[flowerIndex] - dt * 1.15);
+        this.flowerBloomTimers[flowerIndex] = t;
+        const progress = 1 - t;
+        bloomScale = Math.sin(progress * Math.PI * 2.5) * Math.exp(-progress * 3.0) * 0.24;
+        bloomSpin = Math.sin(progress * Math.PI * 3.0) * Math.exp(-progress * 2.8) * 0.22;
+      }
+      const flowerScale = 1 + (dyn ? dyn.bob * 0.12 : 0) + bloomScale;
       mesh.mesh.scale.setScalar(flowerScale);
       mesh.mesh.rotation.z =
-        Math.sin(time * 0.12 + leaf.phase) * 0.04 + (dyn ? dyn.tilt * 0.75 : 0);
+        Math.sin(time * 0.12 + leaf.phase) * 0.04 + (dyn ? dyn.tilt * 0.75 : 0) + bloomSpin;
+    }
+
+    this.updatePollenMotes(dt);
+  }
+
+  private updatePollenMotes(dt: number): void {
+    const drag = Math.exp(-2.6 * dt);
+    let cursor = 0;
+    for (let i = 0; i < MAX_POLLEN_MOTES; i += 1) {
+      const m = this.pollenMotes[i];
+      if (!m.alive) continue;
+      m.age += dt;
+      if (m.age >= m.lifetime) {
+        m.alive = false;
+        continue;
+      }
+      m.vx *= drag;
+      m.vy = m.vy * drag - 3.5 * dt;
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+
+      const u = m.age / m.lifetime;
+      const alpha = Math.sin(Math.min(1, u * 5.0) * Math.PI * 0.5) * (1 - u) * (1 - u) * 0.92;
+      const r = m.size * (0.7 + 0.5 * (1 - u));
+
+      let p = cursor * 3;
+      let uv = cursor * 2;
+      let c = cursor * 3;
+      const x0 = m.x - r; const y0 = m.y - r;
+      const x1 = m.x + r; const y1 = m.y - r;
+      const x2 = m.x + r; const y2 = m.y + r;
+      const x3 = m.x - r; const y3 = m.y + r;
+
+      this.pollenPositions[p++] = x0; this.pollenPositions[p++] = y0; this.pollenPositions[p++] = 0.18;
+      this.pollenPositions[p++] = x1; this.pollenPositions[p++] = y1; this.pollenPositions[p++] = 0.18;
+      this.pollenPositions[p++] = x2; this.pollenPositions[p++] = y2; this.pollenPositions[p++] = 0.18;
+      this.pollenPositions[p++] = x0; this.pollenPositions[p++] = y0; this.pollenPositions[p++] = 0.18;
+      this.pollenPositions[p++] = x2; this.pollenPositions[p++] = y2; this.pollenPositions[p++] = 0.18;
+      this.pollenPositions[p++] = x3; this.pollenPositions[p++] = y3; this.pollenPositions[p++] = 0.18;
+
+      this.pollenUvs[uv++] = -1; this.pollenUvs[uv++] = -1;
+      this.pollenUvs[uv++] = 1;  this.pollenUvs[uv++] = -1;
+      this.pollenUvs[uv++] = 1;  this.pollenUvs[uv++] = 1;
+      this.pollenUvs[uv++] = -1; this.pollenUvs[uv++] = -1;
+      this.pollenUvs[uv++] = 1;  this.pollenUvs[uv++] = 1;
+      this.pollenUvs[uv++] = -1; this.pollenUvs[uv++] = 1;
+
+      for (let v = 0; v < 6; v += 1) {
+        this.pollenColors[c++] = m.r;
+        this.pollenColors[c++] = m.g;
+        this.pollenColors[c++] = m.b;
+        this.pollenAlphas[cursor + v] = alpha;
+      }
+      cursor += 6;
+    }
+
+    this.pollenGeometry.setDrawRange(0, cursor);
+    if (cursor > 0 || this.lastPollenVertCursor !== 0) {
+      this.lastPollenVertCursor = cursor;
+      if (cursor > 0) {
+        this.pollenPosAttr.clearUpdateRanges();
+        this.pollenPosAttr.addUpdateRange(0, cursor * 3);
+        this.pollenPosAttr.needsUpdate = true;
+        this.pollenUvAttr.clearUpdateRanges();
+        this.pollenUvAttr.addUpdateRange(0, cursor * 2);
+        this.pollenUvAttr.needsUpdate = true;
+        this.pollenColAttr.clearUpdateRanges();
+        this.pollenColAttr.addUpdateRange(0, cursor * 3);
+        this.pollenColAttr.needsUpdate = true;
+        this.pollenAlphaAttr.clearUpdateRanges();
+        this.pollenAlphaAttr.addUpdateRange(0, cursor);
+        this.pollenAlphaAttr.needsUpdate = true;
+      }
     }
   }
 

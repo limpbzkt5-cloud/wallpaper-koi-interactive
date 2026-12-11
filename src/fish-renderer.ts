@@ -28,6 +28,8 @@ import type { WeatherPresetId } from "./weather";
 import { PondClock, type ClockMode } from "./pond-clock";
 import { PixelBoat } from "./pixel-boat";
 import { PondFaunaPass } from "./pond-fauna";
+import { SeasonalDriftPass } from "./seasonal-drift";
+import { PaperLanternsPass } from "./paper-lanterns";
 
 const TRIANGLE_FLOAT_CAPACITY = 144_000;
 const LINE_FLOAT_CAPACITY = 18_000;
@@ -359,7 +361,7 @@ export class FishRenderer {
   private readonly weather: WeatherPass;
   private readonly tinyFishRenderer = new TinyFishRenderer();
   private readonly duckweed = new DuckweedPass();
-  private readonly lotusLeaves = new LotusLeavesPass();
+  public readonly lotusLeaves = new LotusLeavesPass();
   private readonly butterflies = new ButterflyPass();
   private readonly fishShadowMaterial = shadowMaterial(1);
   private readonly shadowTriangles: GeometryBatch;
@@ -383,6 +385,8 @@ export class FishRenderer {
   public readonly pondClock = new PondClock();
   public readonly pixelBoat = new PixelBoat();
   public readonly pondFauna = new PondFaunaPass();
+  public readonly seasonalDrift = new SeasonalDriftPass();
+  public readonly paperLanterns = new PaperLanternsPass();
   private readonly underwaterClockScene = new THREE.Scene();
   private readonly floatingClockScene = new THREE.Scene();
   private readonly sortedActiveBuffer: number[] = [];
@@ -461,6 +465,8 @@ export class FishRenderer {
       this.butterflies.shadowGroup,
       this.pixelBoat.shadowGroup,
       this.pondFauna.shadowGroup,
+      this.seasonalDrift.shadowGroup,
+      this.paperLanterns.shadowGroup,
     );
     this.surfaceObjectScene.add(
       this.duckweed.group,
@@ -468,6 +474,8 @@ export class FishRenderer {
       this.butterflies.group,
       this.pixelBoat.group,
       this.pondFauna.group,
+      this.seasonalDrift.group,
+      this.paperLanterns.group,
     );
     this.weatherScene.add(this.weather.mesh);
 
@@ -592,11 +600,18 @@ export class FishRenderer {
     this.waterSurface.resize(width, height);
     this.butterflies.resize(width / oldWidth, height / oldHeight);
     this.pixelBoat.resize(width / oldWidth, height / oldHeight);
+    this.pondFauna.resize(width / oldWidth, height / oldHeight);
+    this.seasonalDrift.resize(width / oldWidth, height / oldHeight);
+    this.paperLanterns.resize(width / oldWidth, height / oldHeight);
     this.pondClock.updatePosition();
+    this.clockCenterPos.x = width * 0.5;
+    this.clockCenterPos.y = height * 0.48;
   }
 
   public dispose(): void {
     this.pondFauna.dispose();
+    this.seasonalDrift.dispose();
+    this.paperLanterns.dispose();
     this.pixelBoat.dispose();
     this.pondClock.dispose();
     this.underwaterTarget.dispose();
@@ -618,11 +633,15 @@ export class FishRenderer {
   }
 
   public draw(school: School, time: number, showDebug: boolean): void {
+    let frameDt = 0.016;
     if (this.previousAppearanceTime >= 0) {
       const deltaTime = Math.min(
         0.1,
         Math.max(0, time - this.previousAppearanceTime),
       );
+      if (deltaTime > 0) {
+        frameDt = Math.min(0.05, deltaTime);
+      }
       const blend = 1 - Math.exp(-deltaTime * 2.25);
       this.fishShadowMaterial.uniforms.uColor.value.lerp(
         this.targetFishShadowColor,
@@ -703,7 +722,15 @@ export class FishRenderer {
     if (!isNight && previewIndex === null) {
       this.butterflies.update(time);
     }
-    this.pondFauna.update(0.016, time, this.lotusLeaves, school.ripples, this.activeWeatherId);
+    this.pondFauna.update(frameDt, time, this.lotusLeaves, school.ripples, this.activeWeatherId);
+    this.seasonalDrift.group.visible = previewIndex === null;
+    this.seasonalDrift.shadowGroup.visible = previewIndex === null;
+    this.paperLanterns.group.visible = previewIndex === null;
+    this.paperLanterns.shadowGroup.visible = previewIndex === null;
+    if (previewIndex === null) {
+      this.seasonalDrift.update(frameDt, time, school.ripples, school);
+      this.paperLanterns.update(frameDt, time, this.activeWeatherId, school.ripples);
+    }
     this.clockDate.setTime(Date.now());
     this.pondClock.update(this.clockDate, this.activeWeatherId, time, school.ripples);
 

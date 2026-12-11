@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 
 function findWallpaperEngine() {
   // 1. Try detecting currently running process
@@ -86,13 +86,32 @@ function syncWE() {
 
   if (weInfo.isRunning && weInfo.exePath) {
     console.log('Reloading Wallpaper Engine...');
+    const indexPath = path.join(projectDir, 'index.html');
     try {
-      execSync(`"${weInfo.exePath}" -control reloadWallpaper`, { stdio: 'ignore' });
-      const indexPath = path.join(projectDir, 'index.html');
-      execSync(`"${weInfo.exePath}" -control openWallpaper -file "${indexPath}"`, { stdio: 'ignore' });
+      execSync(`"${weInfo.exePath}" -control reloadWallpaper`, {
+        stdio: 'ignore',
+        timeout: 4500,
+        windowsHide: true,
+      });
+      execSync(`"${weInfo.exePath}" -control openWallpaper -file "${indexPath}"`, {
+        stdio: 'ignore',
+        timeout: 4500,
+        windowsHide: true,
+      });
       console.log('✓ Wallpaper Engine reloaded.');
-    } catch (err) {
-      console.warn('Could not trigger reload in Wallpaper Engine:', err.message);
+    } catch {
+      // Fallback: dispatch reload asynchronously without blocking the terminal
+      try {
+        const child = spawn(
+          weInfo.exePath,
+          ['-control', 'openWallpaper', '-file', indexPath],
+          { detached: true, stdio: 'ignore', windowsHide: true }
+        );
+        child.unref();
+        console.log('✓ Wallpaper Engine reload signaled (non-blocking).');
+      } catch (err) {
+        console.warn('Could not trigger reload in Wallpaper Engine:', err.message);
+      }
     }
   } else {
     console.log('Notice: Wallpaper Engine is not currently running. Launch it to view the updated wallpaper.');

@@ -43,12 +43,13 @@ export class RippleSystem {
   private rainIntensity = 0;
   private rainCountdown = 0;
 
-  public trigger(type: RippleType, point: Vec2): void {
+  public trigger(type: RippleType, point: Vec2, strengthMultiplier = 1.0): void {
     const profile = RIPPLES.types[type];
     const rippleCount = Math.min(
       profile.ripplesPerEvent,
       profile.maximumActive,
     );
+    const clampedMult = clamp(strengthMultiplier, 0.1, 2.0);
 
     for (let index = 0; index < rippleCount; index += 1) {
       const ripple = this.allocate(type);
@@ -57,7 +58,7 @@ export class RippleSystem {
       ripple.center.y = point.y;
       ripple.age = -index * profile.intervalSeconds;
       ripple.strength =
-        profile.initialStrength * Math.pow(profile.strengthFalloff, index);
+        profile.initialStrength * clampedMult * Math.pow(profile.strengthFalloff, index);
       ripple.type = type;
       ripple.alive = true;
     }

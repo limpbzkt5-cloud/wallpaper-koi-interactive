@@ -87,6 +87,12 @@ export class School {
   private target = vec(CANVAS_WIDTH * 0.5, CANVAS_HEIGHT * 0.5);
   private targetAge = 0;
 
+  // Lightweight cursor hover glide wake state (zero allocation per pointermove)
+  private readonly cursorGlidePos: Vec2 = vec(0, 0);
+  private cursorGlideAge = 99;
+  private cursorGlideFast = false;
+  private cursorGlideStrength = 1.0;
+
   public constructor() {
     this.loadMutationPreferences();
     this.fish.forEach((fish, index) => fish.reset(index, this.random));
@@ -650,6 +656,26 @@ export class School {
   }
 
   /**
+   * Gentle cursor hover wake: emits a subtle surface ripple and nudges nearby koi
+   * (curious drift on slow glides, soft evasive dart on fast swipes).
+   */
+  public notifyCursorGlide(point: Vec2, speed: number, strengthScale = 1.0): void {
+    const strength = clamp(strengthScale, 0.2, 2.0);
+    this.cursorGlidePos.x = point.x;
+    this.cursorGlidePos.y = point.y;
+    this.cursorGlideAge = 0;
+    this.cursorGlideFast = speed >= 175;
+    this.cursorGlideStrength = strength;
+
+    const rippleMult = clamp(0.45 * strength * (this.cursorGlideFast ? 1.25 : 1.0), 0.15, 1.5);
+    this.ripples.trigger("mouth", this.cursorGlidePos, rippleMult);
+
+    if (this.cursorGlideFast) {
+      this.tinyFish.fleeFrom(this.cursorGlidePos);
+    }
+  }
+
+  /**
    * Monitor food status from feeder boat.
    * Starts a 5.0-second scatter countdown immediately when all food pellets are consumed.
    */
@@ -708,6 +734,9 @@ export class School {
   public update(dt: number, time: number, weather?: WeatherPresetId): void {
     if (weather) this.currentWeather = weather;
     this.targetAge += dt;
+    if (this.cursorGlideAge < 10) {
+      this.cursorGlideAge += dt;
+    }
     if (
       this.targetActive &&
       this.targetAge > FISH.callResponse.targetLifetimeSeconds
@@ -1164,6 +1193,25 @@ export class School {
         const targetDirection = normalize(toTarget, forward);
         steering = add(steering, mul(perpendicular(targetDirection), 2.2));
         steering = add(steering, mul(targetDirection, -0.5));
+      }
+    } else if (this.cursorGlideAge < 0.85 && scatterIntensity < 0.05) {
+      const dx = this.cursorGlidePos.x - fish.position.x;
+      const dy = this.cursorGlidePos.y - fish.position.y;
+      const distSq = dx * dx + dy * dy;
+      const glideRadius = 50;
+      if (distSq > 9 && distSq < glideRadius * glideRadius) {
+        const dist = Math.sqrt(distSq);
+        const falloff = 1 - dist / glideRadius;
+        const decay = Math.exp(-this.cursorGlideAge * 3.0);
+        const weight =
+          (this.cursorGlideFast ? -1.45 : 0.62) *
+          falloff *
+          decay *
+          this.cursorGlideStrength;
+        steering = {
+          x: steering.x + (dx / dist) * weight,
+          y: steering.y + (dy / dist) * weight,
+        };
       }
     }
 

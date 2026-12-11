@@ -8,12 +8,12 @@
 
 [![Three.js](https://img.shields.io/badge/Three.js-r186-blue.svg)](https://threejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-blue.svg)](https://www.typescriptlang.org/)
-[![Vitest](https://img.shields.io/badge/Vitest-110%2F110%20Passing-brightgreen.svg)]()
+[![Vitest](https://img.shields.io/badge/Vitest-132%2F132%20Passing-brightgreen.svg)]()
 [![Wallpaper Engine](https://img.shields.io/badge/Wallpaper%20Engine-Compatible-orange.svg)]()
 [![Lively Wallpaper](https://img.shields.io/badge/Lively%20Wallpaper-Compatible-cyan.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-*A procedural 3D aquatic desktop wallpaper featuring real-time shallow water wave simulation, biomechanical spine kinematics, frosted glassmorphism pond clock, artisanal pixel boat with bow anchor and twin-track wake ribbons, lively pond fauna, audio-reactive gramophone, proximity feeding, and 14 mythical koi mutations.*
+*A procedural 3D aquatic desktop wallpaper featuring real-time shallow water wave simulation, biomechanical spine kinematics, frosted glassmorphism pond clock, artisanal Funamori wooden boat with bow anchor and Kelvin V-wake hydrodynamics, seasonal petal/leaf/snow drift, floating Tōrō Nagashi paper lanterns, cursor glide wakes, weather-adaptive procedural soundscapes, interactive pond fauna, and 14 mythical koi mutations.*
 
 [Features](#-key-features) • [Installation](#-installation-guide) • [Math & Physics](#-mathematical--computational-model) • [Development](#-development--scripts)
 
@@ -23,10 +23,12 @@
 
 ## 🌟 Key Features
 
-### 🌊 Hydrodynamic Shallow Water Waves & Aquatic Flora
-- **2D Shallow Water Physics**: Real-time finite-difference (FDTD) wave propagation driven by pointer interaction, swimming fish motion, raindrops, and boat movement.
-- **Wave-Induced Plant Drift**: Lotus leaves and duckweed clusters physically bob, rotate, and glide in response to passing water ripples.
-- **Atmospheric Wildlife**: Fluttering procedural butterflies across 8 distinct color palettes drifting gently over water lilies and pond blossoms.
+### 🌊 Hydrodynamic Shallow Water Waves, Cursor Glide & Seasonal Drift
+- **2D Shallow Water Physics & Cursor Glide Wake**: Real-time wave propagation driven by pointer clicks, smooth hover cursor glides (configurable strength), swimming fish motion, raindrops, and boat wakes.
+- **Wave-Induced Plant Drift & Lotus Blossom Interaction**: Lotus leaves and duckweed clusters physically bob, rotate, and glide in response to passing ripples; clicking any lotus blossom triggers an elastic petal bloom and golden pollen shimmer.
+- **Seasonal Drift (Sakura, Lotus Petals, Momiji, Snow)**: Auto-syncs with device calendar date (or manually selects *Spring Sakura*, *Summer Lotus Petals*, *Autumn Momiji Maple Leaves*, *Winter Snow*, or *Off*) with configurable density (`10–200%`) and wind speed (`0–200%`). Petals and leaves float on the water and physically part around passing ripples and koi.
+- **Floating Paper Lanterns (*Tōrō Nagashi*)**: Handcrafted pixel-art cedar & washi paper lanterns with shimmering warm amber water reflections drifting during *Sunset* and *Moonlight* (or *Always On*), configurable count (`1–5`), plus **double-click** on open water (or press `L`) to release a lantern at the cursor.
+- **Weather-Adaptive Procedural Soundscape & Interactive SFX**: Synthesizes gentle rain patter and quiet night crickets alongside the ambient river stream, plus toggleable micro-SFX (water plops, pellet splashes, frog croaks, lotus chimes, anchor & lantern bells).
 
 ### 🐟 Biomechanical Koi Kinematics & Flocking
 - **Cephalocaudal Stiffness Gradient**: Anatomical spine curve modeling cranial rigidity transitioning smoothly to flexible caudal fin oscillations.
@@ -38,26 +40,20 @@
 - **Bow-Mounted Mini Anchor**:
   - Handcrafted pixel-art iron anchor mounted at the bow prow with deployable chain links.
   - Interactive drop/haul: clicking the anchor drops it on a chain, decelerating the boat with quadratic fluid resistance to a full stop. Clicking again hauls the anchor up and smoothly resumes cruising orbit.
-- **Hydrodynamic Stern Wake Plume**:
-  - 4-phase expanding spray fan with twin-track frothy core ribbons directly trailing behind the stern along the boat's cruising trajectory.
-  - Translucent aquatic fringe gradients that smoothly dissipate with water friction.
+- **Hydrodynamic Kelvin Stern Wake**:
+  - Physically grounded Funamori Kelvin V-wake ($\approx 19.47^\circ$ crest highlight + subtle trough shadow) anchored smoothly along the hull waterline with UV-mapped organic procedural noise and FPS-independent exponential foam drag.
 - **Audio-Reactive Gramophone**:
   - Brass trumpet horn and spinning vinyl record synchronized with audio tempo and frequency spectrum.
   - Interactive click on the gramophone toggles audio playback with smooth volume ramps.
-- **Proximity Feeding Mechanism**:
-  - Drops floating pellets that drift on the surface with viscous damping; koi navigate to nearby pellets and consume them with realistic head gulp animations and radial ripples.
+- **Direct Pond & Proximity Feeding**:
+  - Click the stern feeder compartment, **right-click** anywhere on open water, or **press-and-hold** on open water (or press `B`) to drop floating pellets that drift on the surface; koi swim over and gulp them with radial ripples.
 - **Fluid Drag & Return**: Click-and-drag the boat across the surface with realistic fluid inertia; upon release, it gently glides back to its cruising orbit.
 
 ### 🐸 Pond Fauna Ecosystem & Interactive Wildlife
-- **Calm Little Frog**: Sits peacefully on water lily pads, periodically performing parabolic hops between adjacent pads within the same cluster.
-- **Cross-Bundle Swimming Migration (~30s)**: Every ~30 seconds, the frog leaps into the water, performs graceful breaststroke swimming pulses across open water, and hops onto a lily pad in another corner.
-- **Tongue Strike Predation**: When a dragonfly hovers within tongue reach, the frog launches a rapid tongue strike, catches the prey, and swallows it with a gulp animation.
-- **Water Disturbance Escape**: Clicking the water or disturbing lily pads near the frog triggers an instant scared dive, swimming out of frame to safety before respawning.
-- **Fluttering Butterflies**: 8 vibrant butterfly palettes dancing organically over water lilies and pond blossoms throughout the daytime.
-- **Diurnal / Nocturnal Wildlife Cycle**:
-  - **Daytime**: Butterflies flutter across the pond, dragonflies dart gracefully between lily pads, and the little frog rests and hunts.
-  - **Nighttime (Moonlight)**: Dragonflies and butterflies retire to sleep; the frog senses nightfall, performs an escape dive, and swims away from the pond.
-  - **Bioluminescent Fireflies (8 Fireflies)**: Exactly 8 glowing fireflies emerge under moonlight, drifting over dark water with additive bioluminescent halos and rhythmic luciferase flash pulsing.
+- **Handcrafted Japanese Tree Frog (*Amagaeru*)**: Detailed 32×32 pixel-art frog with idle blinking, gentle breathing, animated breaststroke kicks, and reliable on-screen lily pad perching (never clipping flowers or idling off-edge). Click directly on the frog for a playful hop & croak, or disturb nearby water to make it dive.
+- **Cross-Bundle Swimming Migration**: Smoothly dives into the water, steers tangentially around intermediate lily pads with zero stalling, and hops onto a visible pad across the pond.
+- **Tongue Strike Predation**: Tracks nearby dragonflies and fires a rapid tapered pink tongue strike, swallowing prey with a puffed-cheek gulp animation.
+- **Soft Radial Bioluminescent Fireflies (8 Fireflies)**: Custom GLSL multi-layered radial glow orbs with asymmetric luciferase flash envelopes, smooth inward-guided meandering flight, and shimmering reflections on moonlit water.
 
 ### 🕒 Frosted Glassmorphism Pond Clock
 - **Refractive Optics**: Custom GLSL shader with surface normal bevels, Blinn-Phong specular rim reflection, internal caustics, and subtle fluid undulation.
@@ -92,7 +88,7 @@ Nagomi Koi Pond is designed to run seamlessly across **Lively Wallpaper**, **Wal
 
 ### Option 1: Lively Wallpaper (Free & Open Source)
 
-Lively Wallpaper supports importing the interactive pond either directly via **`index.html`** (or dragging the folder) or via the bundled **`.livelypack`**. Both methods grant you full access to all 18 interactive controls.
+Lively Wallpaper supports importing the interactive pond either directly via **`index.html`** (or dragging the folder) or via the bundled **`.livelypack`**. Both methods grant you full access to all customizable pond, weather, seasonal, lantern, audio, and mutation controls.
 
 #### Method A: Direct `index.html` Import (Most Popular & Recommended for ZIP Downloads)
 If you downloaded the repository as a ZIP from GitHub (**Code ➔ Download ZIP**) or cloned the repo:
@@ -163,16 +159,32 @@ You can also run Nagomi Koi Pond directly as a standalone web application withou
 ---
 
 ### 🎛️ Customizing Settings in Lively & Wallpaper Engine
-Settings are streamlined into **18 intuitive controls** across logical groups with real-time preview and tooltips:
+Settings are cleanly organized with automatic conditional hiding in Wallpaper Engine and matching controls in Lively Wallpaper:
 - **Weather & Atmosphere**:
   - `Weather Mode`: Choose *Manual Preset*, *Sync with Device Time*, or *Cycle Automatically*.
   - `Weather Preset`: Select specific mood (*Sunny*, *Sunset*, *Moonlight*, *Rain*, *Overcast*, *Mist*, *Deep Clear*) when in Manual mode.
-- **Pond & Environment**: Rain ripple density, feeding frequency, boat cruising speed.
-- **Audio**: Ambient river water loop playback toggle and master volume slider.
-- **Clock HUD**: Display mode (*Submerged* / *Floating* / *Off*), 12h/24h format, seconds counter, opacity, and vertical position.
-- **Fauna & Wildlife**: Koi population (10–60), boat visibility toggle, wildlife toggle (frog, dragonflies, butterflies, fireflies).
-- **Mutations (All Default Off)**: 14 individual checkboxes (*Abyssal, Astraeus, Serene, Umbra, Aurora, Midas, Frozen, Electric, Nuclear, Mythical, Rainbow Cluster, Ishmael, Crimson, Bunny*) allowing you to selectively enable only the mythical mutations you wish to see.
+  - `Rain Ripples`: Toggle dynamic rain droplets and ripples.
+- **Seasonal Drift & Lanterns**:
+  - `Seasonal Drift`: *Auto (Device Date)*, *Spring (Sakura)*, *Summer (Lotus Petals)*, *Autumn (Momiji)*, *Winter (Snow)*, or *Off*, with `Seasonal Drift Density (%)` (`10–200%`) and `Seasonal Wind Speed (%)` (`0–200%`).
+  - `Floating Paper Lanterns`: *Auto (Sunset & Moonlight)*, *Always On*, or *Off*, with `Floating Lantern Count` (`1–5`).
+- **Interactivity & Audio**:
+  - `Cursor Glide Wake` & `Cursor Glide Wake Strength (%)` (`20–200%`).
+  - `Ambient River Audio` & separate `Interactive Sound Effects` toggle.
+- **Clock HUD & Boat**: Display mode (*Submerged* / *Floating* / *Off*), 12h/24h format, seconds counter, opacity; wooden boat scale & cruising speed.
+- **Fauna & Mutations (All Default Off)**: Koi population (1–48), rare visitor frequency, metamorphosis rate, and 14 individual mutation checkboxes.
 - **Performance**: Frame rate limiter (Native, 60, 45, 30 FPS).
+
+### 🖱️ Interactive Controls & Hotkeys
+| Input | Pond Action |
+| :--- | :--- |
+| **Hover / Move Cursor** | Creates subtle **Cursor Glide Wake** ripples; slow glides attract curious koi, fast swipes scatter tiny fish |
+| **Left Click (Open Water)** | Emits water ripple rings, calls nearby koi, and plays a soft water plop SFX |
+| **Right Click** or **Hold (~0.4s)** | Drops floating koi food pellets directly at the cursor position |
+| **Double Click** or **`L`** | Releases a glowing *Tōrō Nagashi* floating paper lantern at the cursor |
+| **Click Frog** | Triggers a playful lily-pad hop & soft tree-frog croak |
+| **Click Lotus Blossom** | Elastic petal bloom shimmer + golden pollen burst + pentatonic chime |
+| **Click / Drag Wooden Boat** | Bow: drop/haul anchor • Mid-deck: toggle music • Stern: drop food • Drag: glide boat across pond |
+| **`Space` / `B` / `C` / `R`** | `Space`: scatter koi • `B`: feed from boat • `C`: cycle clock style • `R`: reset pond |
 
 ---
 
@@ -227,8 +239,8 @@ $$
 
 Because $I_{\text{scatter}}(0) = I_{\text{scatter}}(1) = 0$ with $\mathcal{C}^1$ continuity, fish disperse across the pond with zero abrupt heading or velocity discontinuities.
 
-### 4. Hydrodynamic Wake Plume & Anchor Deceleration Physics
-As the boat cruises with planar velocity $\mathbf{v}(t)$ and lateral normal $\hat{\mathbf{n}}(t)$, trailing wake vertices expand behind the stern:
+### 4. Funamori Kelvin Wake & Anchor Deceleration Physics
+As the wooden boat glides with planar velocity $\mathbf{v}(t)$, trailing wake crests expand along the classical Kelvin wave half-angle $\alpha_K = \arcsin(1/3) \approx 19.47^\circ$ with FPS-independent exponential fluid drag $e^{-k\,\Delta t}$ on trailing foam particles:
 
 $$
 W(\xi) = \left(W_0 + W_{\text{diff}} \xi^{0.5}\right)(1 - 0.22\xi) \cdot s, \quad \xi = \frac{t_{\text{age}}}{\tau_{\text{trail}}} \in [0, 1]
@@ -256,19 +268,7 @@ v_{\text{swim}}(\phi) = v_{\text{base}} + v_{\text{stroke}} \sin^2(\pi \phi), \q
 $$
 
 ### 6. Nocturnal Firefly Bioluminescent Dynamics
-Each firefly $i \in \{1, \dots, 8\}$ exhibits planar harmonic meandering drift and non-linear periodic luciferase pulsing $I_i(t)$:
-
-$$
-\mathbf{v}_i(t) = \begin{bmatrix} v_0 \cos \theta_i(t) + A_x \sin(\omega_x t + i) \\ v_0 \sin \theta_i(t) + A_y \cos(\omega_y t + i) \end{bmatrix}, \quad \frac{d\theta_i}{dt} = \Omega \sin(\omega_\theta t + 2.1 i)
-$$
-
-The bioluminescent optical emission intensity combines ambient baseline radiance with a rhythmic luciferase flash curve:
-
-$$
-I_i(t) = \text{clamp}\left(I_{\text{ambient}} + I_{\text{flash}} \cdot \max\left(0, \sin(\omega_{\text{flash}} t + \phi_i)\right)^{2.2}, 0, 1\right)
-$$
-
-rendered using additive blending $\left(\mathbf{C}_{\text{dst}} \gets \mathbf{C}_{\text{dst}} + \mathbf{C}_{\text{src}} \cdot \alpha\right)$ to generate soft atmospheric halos over dark moonlight water.
+Each firefly $i \in \{1, \dots, 8\}$ drifts along smooth multi-harmonic curves bounded by soft inward restoring acceleration (preventing edge trapping), paired with an asymmetric luciferase flash envelope $F(u)$ (crisp smoothstep rise followed by lingering exponential decay $e^{-3.1 t}$). Multi-band Gaussian radial GLSL shaders ($e^{-26 r^2}$ ivory-gold core + $e^{-5.6 r^2}$ inner halo + soft edge-tapered bloom) plus shimmering water reflections render with additive blending $\left(\mathbf{C}_{\text{dst}} \gets \mathbf{C}_{\text{dst}} + \mathbf{C}_{\text{src}} \cdot \alpha\right)$ over moonlit water.
 
 ### 7. Frosted Glass Normals & Specular Rim Optics
 Surface normal vectors $\mathbf{n}_{\text{bevel}}$ are extracted via central difference gradient on font texture alpha channel $\alpha(x, y)$:
@@ -312,7 +312,7 @@ npm install
 # Start local development server with Vite HMR
 npm run dev
 
-# Run full Vitest test suite (110 tests)
+# Run full Vitest test suite (132 tests)
 npm run test
 
 # Compile TypeScript and build production bundle

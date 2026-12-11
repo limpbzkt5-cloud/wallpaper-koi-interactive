@@ -37,6 +37,9 @@ import {
   type WeatherPresetId,
 } from "./weather";
 import type { ClockMode } from "./pond-clock";
+import { PondSoundscape } from "./pond-audio";
+import type { SeasonMode } from "./seasonal-drift";
+import type { LanternMode } from "./paper-lanterns";
 
 interface PondRuntime {
   school: School;
@@ -102,6 +105,52 @@ function parseTargetMutation(val: any): FishMutation {
   return FishMutation.None;
 }
 
+const SEASON_MODE_ORDER: readonly SeasonMode[] = [
+  "auto",
+  "spring",
+  "summer",
+  "autumn",
+  "winter",
+  "off",
+];
+
+function parseSeasonMode(val: any): SeasonMode {
+  if (typeof val === "number" && val >= 0 && val < SEASON_MODE_ORDER.length) {
+    return SEASON_MODE_ORDER[val];
+  }
+  if (typeof val === "string") {
+    const lower = val.toLowerCase().trim();
+    const num = Number(lower);
+    if (lower !== "" && !Number.isNaN(num) && num >= 0 && num < SEASON_MODE_ORDER.length) {
+      return SEASON_MODE_ORDER[num];
+    }
+    if (lower.includes("spring") || lower.includes("sakura")) return "spring";
+    if (lower.includes("summer") || lower.includes("lotus")) return "summer";
+    if (lower.includes("autumn") || lower.includes("momiji") || lower.includes("fall")) return "autumn";
+    if (lower.includes("winter") || lower.includes("snow")) return "winter";
+    if (lower === "off" || lower.includes("disable") || lower === "none") return "off";
+  }
+  return "auto";
+}
+
+const LANTERN_MODE_ORDER: readonly LanternMode[] = ["auto", "always", "off"];
+
+function parseLanternMode(val: any): LanternMode {
+  if (typeof val === "number" && val >= 0 && val < LANTERN_MODE_ORDER.length) {
+    return LANTERN_MODE_ORDER[val];
+  }
+  if (typeof val === "string") {
+    const lower = val.toLowerCase().trim();
+    const num = Number(lower);
+    if (lower !== "" && !Number.isNaN(num) && num >= 0 && num < LANTERN_MODE_ORDER.length) {
+      return LANTERN_MODE_ORDER[num];
+    }
+    if (lower.includes("always") || lower === "on") return "always";
+    if (lower === "off" || lower.includes("disable") || lower === "none") return "off";
+  }
+  return "auto";
+}
+
 function pondRenderSize(display: HTMLElement): { width: number; height: number } {
   const { width, height } = display.getBoundingClientRect();
   const screenW = width > 0 ? width : (typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : CANVAS.width);
@@ -140,8 +189,11 @@ export function App() {
   const ambientAudioGainRef = useRef<GainNode | null>(null);
   const ambientAudioSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const ambientAudioLoadingRef = useRef<Promise<void> | null>(null);
+  const soundscapeRef = useRef<PondSoundscape>(new PondSoundscape());
   const runtimeRef = useRef<PondRuntime | null>(null);
   const soundEnabledRef = useRef<boolean>(AUDIO.defaultEnabled);
+  const hoverRippleEnabledRef = useRef<boolean>(true);
+  const hoverRippleStrengthRef = useRef<number>(1.0);
   const currentTrackIndexRef = useRef<number>(0);
   const [performancePrefs, setPerformancePrefs] =
     useState<PerformancePrefs>(loadPerformancePrefs);
@@ -182,6 +234,8 @@ export function App() {
     gain.connect(context.destination);
     ambientAudioContextRef.current = context;
     ambientAudioGainRef.current = gain;
+    soundscapeRef.current.attach(context, gain);
+    soundscapeRef.current.setAmbientEnabled(soundEnabledRef.current);
 
     const loading = (async (): Promise<void> => {
       await context.resume();
@@ -210,6 +264,7 @@ export function App() {
 
   const setAmbientSoundEnabled = useCallback((enabled: boolean) => {
     soundEnabledRef.current = enabled;
+    soundscapeRef.current.setAmbientEnabled(enabled);
     if (enabled) void startAmbientAudio().catch(() => undefined);
 
     const context = ambientAudioContextRef.current;
@@ -281,6 +336,7 @@ export function App() {
   }, [startAmbientAudio]);
 
   useEffect(() => () => {
+    soundscapeRef.current.dispose();
     ambientAudioSourceRef.current?.stop();
     ambientAudioSourceRef.current = null;
     ambientAudioGainRef.current = null;
@@ -303,6 +359,7 @@ export function App() {
     const activeWeather = getWeatherPreset(settings.meta().weather);
     renderer.setWeatherPreset(activeWeather.id);
     school.setRainIntensity(settings.meta().rain ? 1 : 0);
+    soundscapeRef.current.setWeather(activeWeather.id, settings.meta().rain);
     const disconnectEffects = connectSettingsEffects(settings, { school, renderer });
 
     const resizeObserver = new ResizeObserver(() => {
@@ -343,15 +400,18 @@ export function App() {
         lastDevicePreset = target;
         settings.setWeather(target);
         renderer.setWeatherPreset(target);
+        soundscapeRef.current.setWeather(target, settings.meta().rain);
       } else if (mode === "cycle") {
         currentCycleIdx = 0;
         cycleTimer = 0;
         const target = WEATHER_CYCLE_SEQUENCE[0];
         settings.setWeather(target);
         renderer.setWeatherPreset(target);
+        soundscapeRef.current.setWeather(target, settings.meta().rain);
       } else {
         settings.setWeather(manualWeatherPreset);
         renderer.setWeatherPreset(manualWeatherPreset);
+        soundscapeRef.current.setWeather(manualWeatherPreset, settings.meta().rain);
       }
     };
 
@@ -360,6 +420,7 @@ export function App() {
       if (weatherControlMode === "manual") {
         settings.setWeather(preset);
         renderer.setWeatherPreset(preset);
+        soundscapeRef.current.setWeather(preset, settings.meta().rain);
       }
     };
 
@@ -420,6 +481,7 @@ export function App() {
               lastDevicePreset = target;
               settings.setWeather(target);
               renderer.setWeatherPreset(target);
+              soundscapeRef.current.setWeather(target, settings.meta().rain);
             }
           }
         } else if (weatherControlMode === "cycle") {
@@ -431,6 +493,7 @@ export function App() {
             const target = WEATHER_CYCLE_SEQUENCE[currentCycleIdx];
             settings.setWeather(target);
             renderer.setWeatherPreset(target);
+            soundscapeRef.current.setWeather(target, settings.meta().rain);
           }
         }
 
@@ -560,10 +623,31 @@ export function App() {
         const enabled = toBool(val);
         settings.setRain(enabled);
         school.setRainIntensity(enabled ? 1 : 0);
+        soundscapeRef.current.setWeather(settings.meta().weather, enabled);
       } else if (name === "sound") {
         const enabled = toBool(val);
         setAmbientSoundEnabled(enabled);
         renderer.pixelBoat.setMusicPlaying(enabled);
+      } else if (name === "sound_sfx") {
+        soundscapeRef.current.setSfxEnabled(toBool(val));
+      } else if (name === "season") {
+        renderer.seasonalDrift.setSeasonMode(parseSeasonMode(val));
+      } else if (name === "season_density") {
+        const pct = clamp(Number(val), 10, 200);
+        renderer.seasonalDrift.setDensity((Number.isNaN(pct) ? 100 : pct) / 100);
+      } else if (name === "season_wind") {
+        const pct = clamp(Number(val), 0, 200);
+        renderer.seasonalDrift.setWindSpeed((Number.isNaN(pct) ? 100 : pct) / 100);
+      } else if (name === "lanterns") {
+        renderer.paperLanterns.setMode(parseLanternMode(val));
+      } else if (name === "lantern_count") {
+        const count = clamp(Math.round(Number(val)), 1, 5);
+        renderer.paperLanterns.setTargetCount(Number.isNaN(count) ? 2 : count);
+      } else if (name === "hover_ripple") {
+        hoverRippleEnabledRef.current = toBool(val);
+      } else if (name === "hover_ripple_strength") {
+        const pct = clamp(Number(val), 20, 200);
+        hoverRippleStrengthRef.current = (Number.isNaN(pct) ? 100 : pct) / 100;
       } else if (name === "framerate") {
         const options = ["native", "60", "45", "30"];
         let fps = "native";
@@ -685,11 +769,43 @@ export function App() {
         const enabled = toBool(properties.rain.value);
         settings.setRain(enabled);
         school.setRainIntensity(enabled ? 1 : 0);
+        soundscapeRef.current.setWeather(settings.meta().weather, enabled);
       }
       if (properties.sound !== undefined && properties.sound.value !== undefined) {
         const enabled = toBool(properties.sound.value);
         setAmbientSoundEnabled(enabled);
         renderer.pixelBoat.setMusicPlaying(enabled);
+      }
+      if (properties.sound_sfx !== undefined && properties.sound_sfx.value !== undefined) {
+        soundscapeRef.current.setSfxEnabled(toBool(properties.sound_sfx.value));
+      }
+      if (properties.season !== undefined && properties.season.value !== undefined) {
+        renderer.seasonalDrift.setSeasonMode(parseSeasonMode(properties.season.value));
+      }
+      if (properties.season_density !== undefined && properties.season_density.value !== undefined) {
+        const pct = clamp(Number(properties.season_density.value), 10, 200);
+        renderer.seasonalDrift.setDensity((Number.isNaN(pct) ? 100 : pct) / 100);
+      }
+      if (properties.season_wind !== undefined && properties.season_wind.value !== undefined) {
+        const pct = clamp(Number(properties.season_wind.value), 0, 200);
+        renderer.seasonalDrift.setWindSpeed((Number.isNaN(pct) ? 100 : pct) / 100);
+      }
+      if (properties.lanterns !== undefined && properties.lanterns.value !== undefined) {
+        renderer.paperLanterns.setMode(parseLanternMode(properties.lanterns.value));
+      }
+      if (properties.lantern_count !== undefined && properties.lantern_count.value !== undefined) {
+        const count = clamp(Math.round(Number(properties.lantern_count.value)), 1, 5);
+        renderer.paperLanterns.setTargetCount(Number.isNaN(count) ? 2 : count);
+      }
+      if (properties.hover_ripple !== undefined && properties.hover_ripple.value !== undefined) {
+        hoverRippleEnabledRef.current = toBool(properties.hover_ripple.value);
+      }
+      if (
+        properties.hover_ripple_strength !== undefined &&
+        properties.hover_ripple_strength.value !== undefined
+      ) {
+        const pct = clamp(Number(properties.hover_ripple_strength.value), 20, 200);
+        hoverRippleStrengthRef.current = (Number.isNaN(pct) ? 100 : pct) / 100;
       }
       if (properties.framerate !== undefined && properties.framerate.value !== undefined) {
         changeFrameRate(String(properties.framerate.value));
@@ -935,16 +1051,52 @@ export function App() {
     let activeBoatInteraction: ActiveBoatInteraction | null = null;
     let isMouseDown = false;
     let lastDownTimestamp = 0;
+    let lastOpenClickTime = 0;
+    let lastOpenClickX = -999;
+    let lastOpenClickY = -999;
+    let holdFeedTimer: ReturnType<typeof setTimeout> | null = null;
+    let holdFeedStartX = 0;
+    let holdFeedStartY = 0;
+    let holdFeedTriggered = false;
 
-    const getPondPointerPos = (clientX: number, clientY: number): Vec2 => {
+    // Zero-allocation scratch state for cursor hover glide wake
+    const hoverPosScratch: Vec2 = vec(0, 0);
+    let hasLastHoverPos = false;
+    let lastHoverX = 0;
+    let lastHoverY = 0;
+    let lastHoverEmitTime = 0;
+
+    const cancelHoldFeed = (): void => {
+      if (holdFeedTimer !== null) {
+        clearTimeout(holdFeedTimer);
+        holdFeedTimer = null;
+      }
+    };
+
+    const dropFoodAt = (pos: Vec2): void => {
+      renderer.pixelBoat.dropFoodPellets(pos, (splashPos) => {
+        school.ripples.trigger("touch", splashPos);
+        school.callTo(splashPos);
+      });
+      soundscapeRef.current.playFeedPlink();
+    };
+
+    const writePondPointerPos = (clientX: number, clientY: number, out: Vec2): Vec2 => {
       const bounds = canvas.getBoundingClientRect();
       const width = bounds.width > 0 ? bounds.width : (window.innerWidth || CANVAS_WIDTH);
       const height = bounds.height > 0 ? bounds.height : (window.innerHeight || CANVAS_HEIGHT);
       const left = bounds.left || 0;
       const top = bounds.top || 0;
-      const x = clamp(((clientX - left) / width) * CANVAS_WIDTH, 0, CANVAS_WIDTH);
-      const y = clamp(((clientY - top) / height) * CANVAS_HEIGHT, 0, CANVAS_HEIGHT);
-      return vec(x, y);
+      out.x = clamp(((clientX - left) / width) * CANVAS_WIDTH, 0, CANVAS_WIDTH);
+      out.y = clamp(((clientY - top) / height) * CANVAS_HEIGHT, 0, CANVAS_HEIGHT);
+      return out;
+    };
+
+    const getPondPointerPos = (clientX: number, clientY: number): Vec2 =>
+      writePondPointerPos(clientX, clientY, vec(0, 0));
+
+    const handleContextMenu = (event: MouseEvent): void => {
+      event.preventDefault();
     };
 
     const handlePointerDown = (event: MouseEvent | PointerEvent): void => {
@@ -952,14 +1104,28 @@ export function App() {
       if (now - lastDownTimestamp < 25) return; // Prevent double firing when browser sends both pointerdown & mousedown
       lastDownTimestamp = now;
 
-      isMouseDown = true;
       if (isSuspended) {
         setSuspended(false);
       }
 
-      const pointerPos = getPondPointerPos(event.clientX, event.clientY);
-      const zone = renderer.pixelBoat.hitTest(pointerPos);
+      if (soundEnabledRef.current && ambientAudioContextRef.current?.state === "suspended") {
+        void ambientAudioContextRef.current.resume().catch(() => undefined);
+      }
 
+      const pointerPos = getPondPointerPos(event.clientX, event.clientY);
+
+      // Right-click drops floating koi food pellets directly at cursor position
+      if (event.button === 2) {
+        dropFoodAt(pointerPos);
+        return;
+      }
+
+      isMouseDown = true;
+      holdFeedTriggered = false;
+      cancelHoldFeed();
+
+      // 1. Pixel Boat interaction zones (anchor / music / food / drag)
+      const zone = renderer.pixelBoat.hitTest(pointerPos);
       if (zone !== null) {
         activeBoatInteraction = {
           startPos: pointerPos,
@@ -969,16 +1135,84 @@ export function App() {
         return;
       }
 
+      // 2. Direct click on the pond frog -> playful hop + soft croak SFX
+      if (renderer.pondFauna.hitTestFrog(pointerPos)) {
+        if (renderer.pondFauna.pokeFrog(renderer.lotusLeaves, school.ripples)) {
+          soundscapeRef.current.playFrogCroak();
+        }
+        return;
+      }
+
+      // 3. Direct click on a lotus flower -> bloom shimmer + golden pollen burst
+      const flowerHit = renderer.lotusLeaves.hitTestFlower(pointerPos);
+      if (flowerHit !== null) {
+        renderer.lotusLeaves.triggerFlowerBloom(flowerHit.index);
+        school.ripples.trigger("mouth", flowerHit.pos, 0.75);
+        soundscapeRef.current.playLotusChime();
+        return;
+      }
+
+      // 4. Double-click on open water -> release a floating Toro Nagashi paper lantern
+      const clickDist = Math.hypot(pointerPos.x - lastOpenClickX, pointerPos.y - lastOpenClickY);
+      if (now - lastOpenClickTime <= 340 && clickDist <= 20) {
+        lastOpenClickTime = 0;
+        if (renderer.paperLanterns.spawnLanternAt(pointerPos, school.ripples)) {
+          soundscapeRef.current.playLanternBell();
+          return;
+        }
+      }
+      lastOpenClickTime = now;
+      lastOpenClickX = pointerPos.x;
+      lastOpenClickY = pointerPos.y;
+
+      // 5. Standard open-water ripple + koi call + start press-and-hold feed timer
       renderer.pondFauna.notifyWaterDisturbed(pointerPos);
       school.callTo(pointerPos);
-      if (soundEnabledRef.current && ambientAudioContextRef.current?.state === "suspended") {
-        void ambientAudioContextRef.current.resume().catch(() => undefined);
-      }
+      soundscapeRef.current.playWaterPlop(0.68);
+
+      holdFeedStartX = pointerPos.x;
+      holdFeedStartY = pointerPos.y;
+      holdFeedTimer = setTimeout(() => {
+        holdFeedTimer = null;
+        if (!isMouseDown || activeBoatInteraction) return;
+        holdFeedTriggered = true;
+        dropFoodAt(vec(holdFeedStartX, holdFeedStartY));
+      }, 380);
     };
 
     let lastMoveTime = 0;
     const handlePointerMove = (event: MouseEvent | PointerEvent): void => {
-      if (!isMouseDown) return;
+      if (!isMouseDown) {
+        // Gentle Cursor Glide Wake on hover (zero-allocation hot path)
+        if (!hoverRippleEnabledRef.current || isSuspended) return;
+        writePondPointerPos(event.clientX, event.clientY, hoverPosScratch);
+        const now = performance.now();
+        if (!hasLastHoverPos) {
+          lastHoverX = hoverPosScratch.x;
+          lastHoverY = hoverPosScratch.y;
+          lastHoverEmitTime = now;
+          hasLastHoverPos = true;
+          return;
+        }
+        const strength = hoverRippleStrengthRef.current;
+        const sqrtStrength = Math.sqrt(strength);
+        const minIntervalMs = clamp(85 / sqrtStrength, 45, 135);
+        const elapsedMs = now - lastHoverEmitTime;
+        if (elapsedMs < minIntervalMs) return;
+
+        const dx = hoverPosScratch.x - lastHoverX;
+        const dy = hoverPosScratch.y - lastHoverY;
+        const dist = Math.hypot(dx, dy);
+        const minDist = clamp(9.5 / sqrtStrength, 4.5, 18.0);
+        if (dist < minDist) return;
+
+        const speed = dist / Math.max(0.016, elapsedMs / 1000);
+        lastHoverX = hoverPosScratch.x;
+        lastHoverY = hoverPosScratch.y;
+        lastHoverEmitTime = now;
+        school.notifyCursorGlide(hoverPosScratch, speed, strength);
+        return;
+      }
 
       const pointerPos = getPondPointerPos(event.clientX, event.clientY);
 
@@ -999,16 +1233,24 @@ export function App() {
         }
       }
 
+      if (holdFeedTimer !== null) {
+        const dragDist = Math.hypot(pointerPos.x - holdFeedStartX, pointerPos.y - holdFeedStartY);
+        if (dragDist > 6.5) {
+          cancelHoldFeed();
+        }
+      }
+
       const now = performance.now();
       if (now - lastMoveTime < 45) return;
       lastMoveTime = now;
 
-      if (!activeBoatInteraction) {
+      if (!activeBoatInteraction && !holdFeedTriggered) {
         school.callTo(pointerPos);
       }
     };
 
     const handlePointerUp = (event: MouseEvent | PointerEvent): void => {
+      cancelHoldFeed();
       if (!isMouseDown && !activeBoatInteraction) return;
       isMouseDown = false;
 
@@ -1020,14 +1262,17 @@ export function App() {
           renderer.pixelBoat.endDrag((dropPos) => {
             school.ripples.trigger("touch", dropPos);
             school.callTo(dropPos);
+            soundscapeRef.current.playWaterPlop(0.8);
           });
         } else {
           // Pure Click interaction
           if (activeBoatInteraction.zone === "anchor") {
-            renderer.pixelBoat.toggleAnchor((splashPos) => {
+            const dropped = renderer.pixelBoat.toggleAnchor((splashPos) => {
               school.ripples.trigger("touch", splashPos);
+              soundscapeRef.current.playWaterPlop(0.75);
             });
             school.ripples.trigger("mouth", pointerPos);
+            soundscapeRef.current.playAnchorChime(dropped);
           } else if (activeBoatInteraction.zone === "music") {
             renderer.pixelBoat.triggerButtonFeedback("play");
             const nextSound = !soundEnabledRef.current;
@@ -1047,16 +1292,14 @@ export function App() {
                 16 * renderer.pixelBoat.options.scale,
               ),
             );
-            renderer.pixelBoat.dropFoodPellets(dropTarget, (splashPos) => {
-              school.ripples.trigger("touch", splashPos);
-              school.callTo(splashPos);
-            });
+            dropFoodAt(dropTarget);
           }
         }
         activeBoatInteraction = null;
       }
     };
 
+    canvas.addEventListener("contextmenu", handleContextMenu);
     canvas.addEventListener("pointerdown", handlePointerDown as EventListener);
     canvas.addEventListener("mousedown", handlePointerDown as EventListener);
     window.addEventListener("pointermove", handlePointerMove as EventListener);
@@ -1154,10 +1397,16 @@ export function App() {
             boatPos,
             vec(14 * renderer.pixelBoat.options.scale, 14 * renderer.pixelBoat.options.scale),
           );
-          renderer.pixelBoat.dropFoodPellets(dropPos, (splashPos) => {
-            school.ripples.trigger("touch", splashPos);
-            school.callTo(splashPos);
-          });
+          dropFoodAt(dropPos);
+          break;
+        }
+        case "KeyL": {
+          const lanternPos = hasLastHoverPos
+            ? vec(lastHoverX, lastHoverY)
+            : vec(CANVAS_WIDTH * 0.25, CANVAS_HEIGHT * 0.5);
+          if (renderer.paperLanterns.spawnLanternAt(lanternPos, school.ripples)) {
+            soundscapeRef.current.playLanternBell();
+          }
           break;
         }
         case "KeyN": {
@@ -1199,6 +1448,8 @@ export function App() {
       }
       disconnectEffects();
       resizeObserver.disconnect();
+      cancelHoldFeed();
+      canvas.removeEventListener("contextmenu", handleContextMenu);
       canvas.removeEventListener("pointerdown", handlePointerDown as EventListener);
       canvas.removeEventListener("mousedown", handlePointerDown as EventListener);
       window.removeEventListener("pointermove", handlePointerMove as EventListener);
